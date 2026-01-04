@@ -55,7 +55,7 @@ class ViTFeatureExtractor(nn.Module):
         for layer_idx in self.layers_to_extract:
             # 支持负数索引 (如 -1 代表最后一层)
             # 为了字典 key 清晰，我们将负数索引转换为实际的正数索引
-            actual_idx = layer_idx if layer_idx >= 0 else len(all_hidden_states) + layer_idx
+            # actual_idx = layer_idx if layer_idx >= 0 else len(all_hidden_states) + layer_idx
             
             feat = all_hidden_states[layer_idx]
             extracted_features[layer_idx] = feat
