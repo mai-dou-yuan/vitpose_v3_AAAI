@@ -47,17 +47,15 @@ tmp/
 *.tmp
 
 # 模型与数据（根据项目结构调整）
-models/
 checkpoints/
-runs/
-results/
-data/
+lightning_logs/
 *.pth
 *.pt
 *.ckpt
 *.h5
 *.onnx
 *.pb
+*.png
 
 # Docker
 .dockerignore
