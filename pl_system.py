@@ -10,6 +10,7 @@ from models.pose_2d_decoder import ViTPose2D_Decoder
 from models.heatmap_decoder import HeatmapDecoder
 from models.model_PoseEstimationModel import ViTPoseFusionBlock
 from utils.generate_target_heatmaps import generate_target_heatmaps
+from utils.sample_features_at_points import sample_features_at_points
 
 class PoseLightningModule(pl.LightningModule):
     def __init__(self, lr=1e-3, num_joints=21, local_model_dir=None, feature_dim=768, layers=[3, 6, -1]):
@@ -45,6 +46,13 @@ class PoseLightningModule(pl.LightningModule):
             sigma=2,
             blur_kernel=11
         )
+        
+        # 冻结 2D 相关模块的参数
+        for param in self.decoder_pose2d_heatmap.parameters():
+            param.requires_grad = False
+        # for param in self.decoder_pose2d.parameters():
+        #     param.requires_grad = False
+        
         in_channels_list = [feature_dim] * len(layers)
         hidden_dim = 256
         fusion_out_dim = 512
@@ -93,19 +101,6 @@ class PoseLightningModule(pl.LightningModule):
         results["pose3d"] = pose3d # torch.Size([16, 21, 3])
         results["pose2d"] = pose2d # torch.Size([16, 21, 2])
         return results
-
-    def _old_compute_mpjpe(self, pred, gt):
-        """
-        计算 MPJPE (Mean Per Joint Position Error)
-        支持 2D ([B, N, 2]) 或 3D ([B, N, 3]) 关节点坐标
-        pred: [B, N, D], gt: [B, N, D], where D in {2, 3}
-        """
-        # 1. 计算每个关节的欧几里得距离 (L2 Norm)
-        # dim=-1 表示在 (x,y,z) 维度上计算范数 -> 结果形状 [B, N]
-        dist = torch.norm(pred - gt, dim=-1)
-        
-        # 2. 对所有样本和所有关节求平均 -> 结果形状 Scalar
-        return dist.mean()
     def _compute_mpjpe(self, pred, gt):
         """
         pred: [B, N, 2]
@@ -131,40 +126,18 @@ class PoseLightningModule(pl.LightningModule):
         gt_pose_2d = batch['gt_pose_2d']
         
         
-        # --- 【插入调试代码】 ---
-        # if batch_idx == 0:
-        #     print(f"\n[DEBUG] GT Shape: {gt_pose_2d.shape}")
-        #     print(f"[DEBUG] GT Max: {gt_pose_2d.max().item()}")
-        #     print(f"[DEBUG] GT Min: {gt_pose_2d.min().item()}")
-        #     print(f"[DEBUG] Sample GT: {gt_pose_2d[0, 0, :]}") # 打印第一个样本的第一个关节
         results = self.forward(imgs)
-        
         pred_pose_3d = results['pose3d']
-        pred_heatmap = results['pose2d_heatmap'] # [B, K, 64, 64]
+        # pred_heatmap = results['pose2d_heatmap'] # [B, K, 64, 64]
         
         # 计算 3D Loss
         loss_3d_pose = self.criterion(pred_pose_3d, gt_pose)
-        
-        # 计算 2D Heatmap Loss 
-        # 动态生成 Target Heatmaps
-        with torch.no_grad(): # GT 生成不需要梯度
-            target_heatmap = generate_target_heatmaps(
-                gt_pose_2d, 
-                input_size=(224, 224), 
-                heatmap_size=(64, 64),
-                sigma=2
-            )
-        
-        # 使用 MSE 监督 Heatmap
-        loss_2d_heatmap = self.criterion(pred_heatmap, target_heatmap)
-        
-        # 总 Loss
-        loss = loss_3d_pose * 1e-3 + loss_2d_heatmap * 1e3
+        loss = loss_3d_pose 
         
         # 记录
         self.log('train_loss', loss, prog_bar=True)
         self.log('loss_3d', loss_3d_pose, prog_bar=True)
-        self.log('loss_2d_hm', loss_2d_heatmap, prog_bar=True) # 监控 Heatmap loss
+        # self.log('loss_2d_hm', loss_2d_heatmap, prog_bar=True) # 监控 Heatmap loss
         
         # MPJPE 仅作为指标查看
         with torch.no_grad():
@@ -182,20 +155,11 @@ class PoseLightningModule(pl.LightningModule):
         
         results = self.forward(imgs)
         pred_pose_3d = results['pose3d']
-        pred_heatmap = results['pose2d_heatmap']
         pred_pose_2d_coords = results['pose2d'] # 这是 decode 出来的坐标
         
         # 计算 Loss
         val_loss_3d = self.criterion(pred_pose_3d, gt_pose)
-        
-        target_heatmap = generate_target_heatmaps(
-                gt_pose_2d, 
-                input_size=(224, 224), 
-                heatmap_size=(64, 64)
-        )
-        val_loss_heatmap = self.criterion(pred_heatmap, target_heatmap)
-        
-        val_loss = val_loss_3d*1e-3 + val_loss_heatmap*1e3
+        val_loss = val_loss_3d
         
         # 计算 MPJPE (此时使用 decode 出来的坐标是安全的，因为不反向传播)
         val_mpjpe_3d = self._compute_mpjpe(pred_pose_3d, gt_pose)
