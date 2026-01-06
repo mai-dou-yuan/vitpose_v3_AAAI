@@ -49,6 +49,8 @@ tmp/
 # 模型与数据（根据项目结构调整）
 checkpoints/
 lightning_logs/
+exp_files/
+save_path_5/
 *.pth
 *.pt
 *.ckpt
@@ -56,6 +58,7 @@ lightning_logs/
 *.onnx
 *.pb
 *.png
+*.jpg
 
 # Docker
 .dockerignore
