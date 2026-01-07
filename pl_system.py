@@ -148,15 +148,6 @@ class PoseLightningModule(pl.LightningModule):
             freeze_backbone=True
         )
         
-        # 2. 初始化新的 Decoder
-        # self.decoder_pose3d = PoseEstimationModel(
-        #     num_joints=num_joints,
-        #     feature_dim=768,      
-        #     img_size=224,         
-        #     patch_size=14,
-        #     layers=[3, 6, -1],     
-        #     # layers=[-1],    
-        # )
         
         self.decoder_pose2d_heatmap = ViTPose2D_Decoder(
             in_channels=768,
@@ -174,17 +165,7 @@ class PoseLightningModule(pl.LightningModule):
         # 冻结 2D 相关模块的参数
         for param in self.decoder_pose2d_heatmap.parameters():
             param.requires_grad = False
-        # for param in self.decoder_pose2d.parameters():
-        #     param.requires_grad = False
-        
-        # in_channels_list = [feature_dim] * len(layers)
-        # hidden_dim = 256
-        # fusion_out_dim = 512
-        # self.fusion_block = ViTPoseFusionBlock(
-        #     in_channels_list=in_channels_list,
-        #     hidden_dim=hidden_dim,
-        #     out_dim=fusion_out_dim
-        # )
+
         self.fuse_block = ViTPoseFusionBlock(
             in_channels_list=[self.upsample_dim, self.upsample_dim, self.upsample_dim], 
             hidden_dim=128,  # 中间层维度，可以设为 128 或 256
@@ -201,22 +182,10 @@ class PoseLightningModule(pl.LightningModule):
         ])
         
         
-        # 1. 位置编码生成器 (输出通道数应为 upsample_dim / 2，因为 x 和 y 拼接后为 upsample_dim)
+        # 位置编码生成器 
         # upsample_dim 必须是偶数
         self.pos_embed_layer = PositionEmbeddingSine(num_pos_feats=upsample_dim // 2, normalize=True)
-        
-        # 2. Gated Attention 模块
-        self.cross_attention = GatedMultiHeadAttention(
-            d_model=upsample_dim, # 256
-            n_head=8, 
-            dropout=0.1
-        )
-        
-        # 3. LayerNorm (通常在 Attention 前后加 Norm 是好习惯)
-        self.norm_query = nn.LayerNorm(upsample_dim)
-        self.norm_context = nn.LayerNorm(upsample_dim)
-        
-        
+    
         # 定义带 FFN 的 Refinement Layers
         self.refine_layers = nn.ModuleList([
             PoseRefinementLayer(
@@ -224,19 +193,16 @@ class PoseLightningModule(pl.LightningModule):
                 n_head=8, 
                 dim_feedforward=1024,       # 新增: 256 * 4
                 dropout=0.1,
-                activation="relu"           # 或 "gelu"
             )
             for _ in range(num_refine_layers)
         ])
-        
-        # --- 新增部分 End ---
-        # 初始化 Regression Head
+        # Regression Head
         self.pose_3d_head = Pose3DRegressionHead(
             in_channels=256, 
             mid_channels=128, 
             out_channels=3
         )
-        # 3. 定义损失函数
+        # 损失函数
         self.criterion = nn.MSELoss()
         
 
@@ -300,50 +266,24 @@ class PoseLightningModule(pl.LightningModule):
 
 
 
-        # 生成位置编码 (Positional Encodings)
-        # 1. 生成整个 64x64 特征图的 PE (Map PE)
-        # pos_embed_map: [B, 256, 64, 64]
+        # 生成位置编码 (Positional Encodings)，pos_embed_map: [B, 256, 64, 64]
         pos_embed_map = self.pos_embed_layer(global_feature_map)
         
         # 2. 生成 Query 点的 PE (Point PE)
         # 关键技巧：直接在 Map PE 上采样 pose2d 位置，保证 Q 和 K 的位置对齐
-        # 使用现有的工具函数 sample_features_at_points
-        # pose2d 需要对应到 (224, 224) 的尺度，函数内部处理了归一化
-        pos_embed_point = sample_features_at_points(
+        # 使用现有的函数 sample_features_at_points
+        # pos_embed_point: [B, 21, 256]
+        pos_embed_point = sample_features_at_points(           
             pos_embed_map, 
             pose2d, 
             img_size=(224, 224)
         ) 
-        # pos_embed_point: [B, 21, 256]
 
-        B, C, H, W = global_feature_map.shape
+
+  
         
-        # Query = 内容(Fused Points) + 位置(Point PE)
-        query_content = self.norm_query(fused_point_features)
-        query = query_content + pos_embed_point
-        
-        # [B, C, H, W] -> [B, H*W, C] -> [B, 4096, 256]
-        content_permuted = global_feature_map.permute(0, 2, 3, 1) # [B, H, W, C]
-        content_flatten = self.norm_context(content_permuted).flatten(1, 2) # [B, H*W, C]
-        pos_flatten = pos_embed_map.flatten(2).transpose(1, 2)
-        
-        
-        # 3. 准备 Key 和 Value ("位置编码只加K不加V")
-        key = content_flatten + pos_flatten  # Key = Content + PE
-        value = content_flatten              # Value = Pure Content
-        
-        # 4. 执行 Gated Cross Attention
-        # query shape: [B, 21, 256]
-        # output shape: [B, 21, 256]
-        attn_out = self.cross_attention(
-            query=query,
-            key=key,
-            value=value,
-            is_causal=False
-        )
-        
-        # 5. 残差连接更新 fused_point_features
-        fused_point_features = fused_point_features + attn_out
+        # 使用transformer
+        fused_point_features = fused_point_features
         curr_point_features = fused_point_features
         for layer in self.refine_layers:
             curr_point_features = layer(
@@ -352,11 +292,12 @@ class PoseLightningModule(pl.LightningModule):
                 pos_embed_point=pos_embed_point,
                 pos_embed_map=pos_embed_map
             )
-            
+        
+        # 输入: [B, 21, 256]，输出: [B, 21, 3]
         pred_pose_3d = self.pose_3d_head(curr_point_features)
         
-        # 输入: [B, 21, 256] -> 输出: [B, 21, 3]
-        pred_pose_3d = self.pose_3d_head(fused_point_features)
+
+
     
 
         pdb.set_trace()
