@@ -1,19 +1,87 @@
 import os
 import pdb
 import pickle
+from random import random
 import numpy as np
 import torch
 from torch.utils.data import Dataset
 import cv2
+import albumentations as A
+import random
+import math
+# 用于处理旋转矩阵
+from scipy.spatial.transform import Rotation as R
+
+
+class PoseAugmenter:
+    def __init__(self, img_size=224):
+        self.img_size = img_size
+        
+        # 1. 光度/像素增强 (不影响坐标)
+        self.pixel_transform = A.Compose([
+            A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
+            A.GaussianBlur(blur_limit=(3, 5), p=0.3),
+            A.GaussNoise(var_limit=(10.0, 50.0), p=0.3),
+            A.ToGray(p=0.1),
+        ])
+
+    def augment_pixel(self, img):
+        """只改变外观，不改变坐标"""
+        # img: numpy array (H, W, 3) RGB
+        return self.pixel_transform(image=img)['image']
+
+    def augment_rotation(self, img, joints_3d, cam_k, max_degree=30):
+        """
+        几何旋转增强：
+        1. 旋转图像
+        2. 绕 Z 轴旋转 3D 坐标
+        3. (通常不需要修改内参，除非旋转中心不是光心)
+        """
+        if random.random() < 0.5: # 50% 概率不旋转
+            return img, joints_3d, cam_k
+        
+        angle = random.uniform(-max_degree, max_degree)
+        h, w = img.shape[:2]
+        center = (w // 2, h // 2)
+
+        # 1. 图像旋转
+        M = cv2.getRotationMatrix2D(center, angle, 1.0)
+        img_rotated = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0,0,0))
+
+        # 2. 3D 坐标旋转 (绕 Z 轴 - Optical Axis)
+        # 角度转弧度 (注意：图像逆时针旋转 angle，相当于坐标点顺时针旋转，或者坐标系逆时针旋转)
+        # 在相机坐标系下，Z 是光轴。通常我们认为旋转图像平面等同于让物体绕 Z 轴旋转。
+        # 注意方向：OpenCV 的旋转是逆时针为正。
+        theta = -np.deg2rad(angle) 
+        
+        # 构建绕 Z 轴的旋转矩阵
+        cos_a = np.cos(theta)
+        sin_a = np.sin(theta)
+        rot_matrix_z = np.array([
+            [cos_a, -sin_a, 0],
+            [sin_a,  cos_a, 0],
+            [0,      0,     1]
+        ], dtype=np.float32)
+
+        # joints_3d shape: (N, 3) -> (3, N) -> rot * coords -> (N, 3)
+        joints_3d_rotated = joints_3d @ rot_matrix_z.T
+        
+        return img_rotated, joints_3d_rotated, cam_k
+
 
 class Unrealego3DPoseDataset(Dataset):
     """
     Unrealego 3D 姿态估计数据集加载器
     """
-    def __init__(self, data_root, img_size=224):
+    def __init__(self, data_root, img_size=224, is_train=True):
         super(Unrealego3DPoseDataset, self).__init__()
         self.data_root = data_root
         self.img_size = img_size
+        self.is_train = is_train  # 记录是否为训练模式
+        # 初始化增强器
+        if self.is_train:
+            self.augmenter = PoseAugmenter(img_size)
+        
         # 在初始化时一次性加载并排序所有文件名，避免在 __getitem__ 中重复扫描文件夹
         self.img_left_files, self.img_right_files, self.seg_files, self.pkl_files = self._collect_dataset(data_root)
 
@@ -188,9 +256,12 @@ class Unrealego3DPoseDataset(Dataset):
         # 调整 fy, cy (y轴方向)
         cam_k_new[1, 1] *= scale_y
         cam_k_new[1, 2] *= scale_y
+
+        
+        
         
         gt_pose_2d = self._project_3d_to_pixel(pose_gt, cam_k_new)
-        # 
+        
         ret_data = {
             "img": img_tensor,
             "hand_back": hand_back_tensor,
