@@ -1,0 +1,31 @@
+data:
+  root: "FreiHAND"
+  # root: "FreiHAND_sampled_train_quarter"
+  image_size: 224
+  val_split: "evaluation"
+  test_split: "test"
+  use_annotation_uv: true
+
+training:
+  batch_size: 64
+  max_epochs: 200
+  num_workers: 8
+  learning_rate: 0.0001
+  accelerator: "auto"
+  devices: 1
+  precision: 32
+  gradient_clip_val: 1.0
+  log_every_n_steps: 100
+  early_stop_patience: 40
+
+model:
+  backbone: "fastvit_ma36"
+  fastvit_weights_path: "fastvit_ma36_timm/weights/fastvit_ma36.apple_in1k.pth"
+  ckpt_path: ""
+
+output:
+  checkpoint_dir: "experiments_graphormer_freihand_light_fastvit/outputs/checkpoints"
+  default_root_dir: "experiments_graphormer_freihand_light_fastvit/outputs"
+  save_top_k: 3
+
+seed: 42
