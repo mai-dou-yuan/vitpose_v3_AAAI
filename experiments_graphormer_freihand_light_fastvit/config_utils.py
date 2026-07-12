@@ -49,8 +49,16 @@ def build_datasets(config):
         "img_size": data_cfg["image_size"],
         "use_annotation_uv": data_cfg.get("use_annotation_uv", True),
     }
+    train_kwargs = {
+        **common_kwargs,
+        "augmentation": data_cfg.get("augmentation", {}),
+        "grouped_background_sampling": data_cfg.get(
+            "grouped_background_sampling", False
+        ),
+        "background_variant_weights": data_cfg.get("background_variant_weights"),
+    }
     return {
-        "train": FreiHANDExperimentDataset(split="train", **common_kwargs),
+        "train": FreiHANDExperimentDataset(split="train", **train_kwargs),
         "val": FreiHANDExperimentDataset(split=data_cfg.get("val_split", "evaluation"), **common_kwargs),
         "test": FreiHANDExperimentDataset(split=data_cfg.get("test_split", "test"), **common_kwargs),
     }

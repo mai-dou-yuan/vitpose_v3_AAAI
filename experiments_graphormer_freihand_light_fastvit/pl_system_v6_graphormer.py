@@ -400,8 +400,9 @@ class HandGraphormerLayer(nn.Module):
         return x
 
 class PoseLightningModule(pl.LightningModule):
-    def __init__(self, lr=1e-3, num_joints=21, fastvit_weights_path=None, feature_dim=None, layers=[3, 6, -1],
-                  upsample_dim=512, num_refine_layers=3, use_gradient_checkpointing=True): # 默认层数建议设为3
+    def __init__(self, lr=1e-3, backbone_lr=None, backbone_freeze_epochs=0,
+                 num_joints=21, fastvit_weights_path=None, feature_dim=None, layers=[3, 6, -1],
+                 upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True): # 默认层数建议设为3
         super().__init__()
         self.save_hyperparameters() 
         self.upsample_dim = upsample_dim
@@ -411,6 +412,11 @@ class PoseLightningModule(pl.LightningModule):
         
         # 1. Backbone
         self.vitmodel = FastViTMA36Backbone(weights_path=fastvit_weights_path)
+        self.backbone_lr = float(backbone_lr if backbone_lr is not None else lr)
+        self.backbone_freeze_epochs = int(backbone_freeze_epochs)
+        self._backbone_is_frozen = False
+        if self.backbone_freeze_epochs > 0:
+            self._set_backbone_trainable(False)
 
         actual_feature_dim = self.vitmodel.feature_dim
         if feature_dim is not None and int(feature_dim) != actual_feature_dim:
@@ -474,6 +480,26 @@ class PoseLightningModule(pl.LightningModule):
             out_channels=6, # 3 wrist-relative coordinates + 3 log-variances
             dropout=0.1,
         )
+
+    def _set_backbone_trainable(self, trainable):
+        for parameter in self.vitmodel.parameters():
+            parameter.requires_grad = trainable
+        self._backbone_is_frozen = not trainable
+
+    def on_train_epoch_start(self):
+        should_train_backbone = self.current_epoch >= self.backbone_freeze_epochs
+        if should_train_backbone and self._backbone_is_frozen:
+            self._set_backbone_trainable(True)
+        elif not should_train_backbone and not self._backbone_is_frozen:
+            self._set_backbone_trainable(False)
+
+        # A frozen backbone must also keep its BatchNorm running statistics
+        # fixed. Lightning has already put the whole module in train mode when
+        # this hook runs, so override only the backbone here.
+        if self._backbone_is_frozen:
+            self.vitmodel.eval()
+        else:
+            self.vitmodel.train()
         
         
     # def _compute_gnll_loss(self, pred_mu, pred_logvar, gt):
@@ -775,12 +801,21 @@ class PoseLightningModule(pl.LightningModule):
             
     
     def configure_optimizers(self):
-        # FastViT and all decoder parameters are trainable and included here.
-        trainable_params = filter(lambda p: p.requires_grad, self.parameters())
+        # Keep frozen FastViT parameters in the optimizer so they can be
+        # unfrozen without rebuilding optimizer state after the warm-up phase.
+        backbone_params = list(self.vitmodel.parameters())
+        backbone_param_ids = {id(parameter) for parameter in backbone_params}
+        task_params = [
+            parameter
+            for parameter in self.parameters()
+            if id(parameter) not in backbone_param_ids
+        ]
 
         optimizer = torch.optim.AdamW(
-            trainable_params, 
-            lr=self.hparams.lr, 
+            [
+                {"params": task_params, "lr": self.hparams.lr, "name": "pose_head"},
+                {"params": backbone_params, "lr": self.backbone_lr, "name": "fastvit"},
+            ],
             weight_decay=0.04
         )
         
@@ -791,7 +826,7 @@ class PoseLightningModule(pl.LightningModule):
             optimizer, start_factor=0.001, end_factor=1.0, total_iters=warmup_epochs
         )
         scheduler_cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer, T_max=max_epochs - warmup_epochs, eta_min=1e-6
+            optimizer, T_max=max(1, max_epochs - warmup_epochs), eta_min=1e-6
         )
         scheduler = torch.optim.lr_scheduler.SequentialLR(
             optimizer, schedulers=[scheduler_warmup, scheduler_cosine], milestones=[warmup_epochs]

@@ -1,6 +1,8 @@
 import importlib.util
 import json
+import math
 import os
+import random
 import sys
 import types
 from pathlib import Path
@@ -73,6 +75,9 @@ class FreiHANDExperimentDataset(Dataset):
         use_annotation_uv=True,
         crop_padding=1.5,
         min_crop_size=32.0,
+        augmentation=None,
+        grouped_background_sampling=False,
+        background_variant_weights=None,
     ):
         super().__init__()
 
@@ -87,6 +92,34 @@ class FreiHANDExperimentDataset(Dataset):
         self.crop_padding = float(crop_padding)
         self.min_crop_size = float(min_crop_size)
         self.samples = self._build_samples()
+        self.augmentation = dict(augmentation or {})
+        self.augmentation_enabled = bool(
+            self.split == "train" and self.augmentation.get("enabled", False)
+        )
+        self.grouped_background_sampling = bool(
+            self.split == "train" and grouped_background_sampling
+        )
+        self.background_variant_weights = background_variant_weights
+        self.num_background_variants = 1
+        self.num_pose_groups = len(self.samples)
+        if self.grouped_background_sampling:
+            self._configure_grouped_background_sampling()
+
+    def _configure_grouped_background_sampling(self):
+        weights = self.background_variant_weights or [0.25, 0.25, 0.25, 0.25]
+        weights = np.asarray(weights, dtype=np.float64)
+        if weights.ndim != 1 or len(weights) < 2:
+            raise ValueError("background_variant_weights must contain at least two values")
+        if not np.isfinite(weights).all() or np.any(weights < 0) or weights.sum() <= 0:
+            raise ValueError("background_variant_weights must be finite, non-negative, and non-zero")
+        if len(self.samples) % len(weights) != 0:
+            raise ValueError(
+                f"Training sample count {len(self.samples)} is not divisible by "
+                f"{len(weights)} background variants"
+            )
+        self.num_background_variants = len(weights)
+        self.num_pose_groups = len(self.samples) // self.num_background_variants
+        self.background_variant_weights = (weights / weights.sum()).tolist()
 
     def _list_sample_stems(self, split_dir):
         if not os.path.isdir(split_dir):
@@ -213,6 +246,219 @@ class FreiHANDExperimentDataset(Dataset):
         )
         return cropped, affine, resize_scale
 
+    def _sample_augmented_crop(self, center, crop_side):
+        center_jitter = float(self.augmentation.get("center_jitter", 0.07))
+        scale_min, scale_max = self.augmentation.get("scale_range", [0.85, 1.20])
+        scale_min = float(scale_min)
+        scale_max = float(scale_max)
+        if scale_min <= 0 or scale_max < scale_min:
+            raise ValueError(f"Invalid augmentation scale_range: {[scale_min, scale_max]}")
+
+        jitter = np.array(
+            [
+                random.uniform(-center_jitter, center_jitter),
+                random.uniform(-center_jitter, center_jitter),
+            ],
+            dtype=np.float32,
+        )
+        center = center + jitter * crop_side
+        scale_factor = math.exp(random.uniform(math.log(scale_min), math.log(scale_max)))
+        return center.astype(np.float32), float(crop_side * scale_factor)
+
+    def _crop_affine(self, center, crop_side):
+        crop_x1 = float(center[0] - crop_side * 0.5)
+        crop_y1 = float(center[1] - crop_side * 0.5)
+        resize_scale = self.img_size / crop_side
+        affine = np.array(
+            [
+                [resize_scale, 0.0, -crop_x1 * resize_scale],
+                [0.0, resize_scale, -crop_y1 * resize_scale],
+            ],
+            dtype=np.float32,
+        )
+        return affine, crop_x1, crop_y1, resize_scale
+
+    def _apply_training_geometry(
+        self, img, pose_gt_3d, cam_k_original, gt_pose_2d, center, crop_side
+    ):
+        center, crop_side = self._sample_augmented_crop(center, crop_side)
+        crop_affine, crop_x1, crop_y1, resize_scale = self._crop_affine(center, crop_side)
+        crop_h = np.eye(3, dtype=np.float32)
+        crop_h[:2] = crop_affine
+        cam_k_new = crop_h @ cam_k_original
+
+        rotation_probability = float(self.augmentation.get("rotation_probability", 0.6))
+        max_rotation_degrees = float(self.augmentation.get("max_rotation_degrees", 30.0))
+        angle = (
+            random.uniform(-max_rotation_degrees, max_rotation_degrees)
+            if random.random() < rotation_probability
+            else 0.0
+        )
+
+        # OpenCV's positive image angle is counter-clockwise in image space.
+        # FreiHAND camera coordinates use x-right/y-down, hence the negative
+        # angle for the equivalent camera-Z rotation.
+        theta = math.radians(-angle)
+        cos_a, sin_a = math.cos(theta), math.sin(theta)
+        rotation_3d = np.array(
+            [[cos_a, -sin_a, 0.0], [sin_a, cos_a, 0.0], [0.0, 0.0, 1.0]],
+            dtype=np.float32,
+        )
+        pose_gt_3d = (pose_gt_3d @ rotation_3d.T).astype(np.float32)
+
+        rotation_h = cam_k_new @ rotation_3d @ np.linalg.inv(cam_k_new)
+        image_h = rotation_h @ crop_h
+        img = cv2.warpPerspective(
+            img,
+            image_h,
+            (self.img_size, self.img_size),
+            flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT_101,
+        )
+
+        if self.use_annotation_uv and gt_pose_2d is not None:
+            gt_pose_2d = cv2.perspectiveTransform(
+                np.asarray(gt_pose_2d, dtype=np.float32)[None, :, :], image_h
+            )[0]
+        else:
+            gt_pose_2d = self._project_3d_to_pixel(pose_gt_3d, cam_k_new)
+
+        return (
+            img,
+            pose_gt_3d,
+            cam_k_new.astype(np.float32),
+            gt_pose_2d.astype(np.float32),
+            center,
+            crop_side,
+            crop_x1,
+            crop_y1,
+            resize_scale,
+        )
+
+    @staticmethod
+    def _adjust_brightness(img, factor):
+        return np.clip(img.astype(np.float32) * factor, 0, 255).astype(np.uint8)
+
+    @staticmethod
+    def _adjust_contrast(img, factor):
+        mean = img.astype(np.float32).mean(axis=(0, 1), keepdims=True)
+        return np.clip((img.astype(np.float32) - mean) * factor + mean, 0, 255).astype(np.uint8)
+
+    @staticmethod
+    def _adjust_saturation(img, factor):
+        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)[..., None].astype(np.float32)
+        return np.clip(
+            (img.astype(np.float32) - gray) * factor + gray, 0, 255
+        ).astype(np.uint8)
+
+    @staticmethod
+    def _adjust_hue(img, hue_fraction):
+        hsv = cv2.cvtColor(img, cv2.COLOR_RGB2HSV)
+        hue_shift = int(round(hue_fraction * 180.0))
+        hsv[..., 0] = (hsv[..., 0].astype(np.int16) + hue_shift) % 180
+        return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
+
+    def _apply_color_jitter(self, img):
+        if random.random() >= float(self.augmentation.get("color_jitter_probability", 0.8)):
+            return img
+        brightness = float(self.augmentation.get("brightness", 0.20))
+        contrast = float(self.augmentation.get("contrast", 0.20))
+        saturation = float(self.augmentation.get("saturation", 0.15))
+        hue = float(self.augmentation.get("hue", 0.03))
+        operations = [
+            lambda x: self._adjust_brightness(x, random.uniform(1.0 - brightness, 1.0 + brightness)),
+            lambda x: self._adjust_contrast(x, random.uniform(1.0 - contrast, 1.0 + contrast)),
+            lambda x: self._adjust_saturation(x, random.uniform(1.0 - saturation, 1.0 + saturation)),
+            lambda x: self._adjust_hue(x, random.uniform(-hue, hue)),
+        ]
+        random.shuffle(operations)
+        for operation in operations:
+            img = operation(img)
+        return img
+
+    def _apply_degradation(self, img):
+        if random.random() >= float(self.augmentation.get("degradation_probability", 0.25)):
+            return img
+        degradation = random.choices(
+            ["gaussian_blur", "motion_blur", "noise", "jpeg"],
+            weights=[0.35, 0.20, 0.30, 0.15],
+            k=1,
+        )[0]
+        if degradation == "gaussian_blur":
+            sigma_min, sigma_max = self.augmentation.get("gaussian_blur_sigma", [0.1, 1.2])
+            sigma = random.uniform(float(sigma_min), float(sigma_max))
+            return cv2.GaussianBlur(img, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        if degradation == "motion_blur":
+            kernel_size = random.choice([3, 5])
+            kernel = np.zeros((kernel_size, kernel_size), dtype=np.float32)
+            if random.random() < 0.5:
+                kernel[kernel_size // 2, :] = 1.0 / kernel_size
+            else:
+                np.fill_diagonal(kernel, 1.0 / kernel_size)
+            return cv2.filter2D(img, -1, kernel)
+        if degradation == "noise":
+            noise_min, noise_max = self.augmentation.get("noise_std", [0.005, 0.02])
+            noise_std = random.uniform(float(noise_min), float(noise_max)) * 255.0
+            noise = np.random.normal(0.0, noise_std, img.shape).astype(np.float32)
+            return np.clip(img.astype(np.float32) + noise, 0, 255).astype(np.uint8)
+
+        quality_min, quality_max = self.augmentation.get("jpeg_quality", [70, 95])
+        quality = random.randint(int(quality_min), int(quality_max))
+        ok, encoded = cv2.imencode(
+            ".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, quality]
+        )
+        if not ok:
+            return img
+        return cv2.cvtColor(cv2.imdecode(encoded, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+
+    def _apply_occlusion(self, img, keypoints_2d):
+        if random.random() >= float(self.augmentation.get("occlusion_probability", 0.20)):
+            return img
+        area_min, area_max = self.augmentation.get("occlusion_area_range", [0.02, 0.10])
+        h, w = img.shape[:2]
+        valid_points = np.asarray(keypoints_2d, dtype=np.float32)
+        valid_points = valid_points[np.isfinite(valid_points).all(axis=1)]
+        if len(valid_points) == 0:
+            return img
+
+        selected = None
+        for _ in range(12):
+            area = random.uniform(float(area_min), float(area_max)) * h * w
+            aspect = math.exp(random.uniform(math.log(0.5), math.log(2.0)))
+            rect_w = int(round(math.sqrt(area * aspect)))
+            rect_h = int(round(math.sqrt(area / aspect)))
+            anchor = valid_points[random.randrange(len(valid_points))]
+            cx = float(anchor[0]) + random.uniform(-0.15, 0.15) * rect_w
+            cy = float(anchor[1]) + random.uniform(-0.15, 0.15) * rect_h
+            x1 = max(0, int(round(cx - rect_w / 2)))
+            y1 = max(0, int(round(cy - rect_h / 2)))
+            x2 = min(w, x1 + max(rect_w, 1))
+            y2 = min(h, y1 + max(rect_h, 1))
+            covered = (
+                (valid_points[:, 0] >= x1)
+                & (valid_points[:, 0] < x2)
+                & (valid_points[:, 1] >= y1)
+                & (valid_points[:, 1] < y2)
+            ).sum()
+            selected = (x1, y1, x2, y2)
+            if 1 <= covered <= 3:
+                break
+
+        x1, y1, x2, y2 = selected
+        if x2 <= x1 or y2 <= y1:
+            return img
+        image_mean = img.astype(np.float32).mean(axis=(0, 1))
+        fill = np.random.normal(image_mean, 12.0, size=(y2 - y1, x2 - x1, 3))
+        img = img.copy()
+        img[y1:y2, x1:x2] = np.clip(fill, 0, 255).astype(np.uint8)
+        return img
+
+    def _apply_training_appearance(self, img, keypoints_2d):
+        img = self._apply_color_jitter(img)
+        img = self._apply_degradation(img)
+        img = self._apply_occlusion(img, keypoints_2d)
+        return img
+
     def _transform_keypoints(self, keypoints_2d, affine):
         pts = np.asarray(keypoints_2d, dtype=np.float32)
         pts_h = np.concatenate([pts, np.ones((pts.shape[0], 1), dtype=np.float32)], axis=1)
@@ -227,10 +473,20 @@ class FreiHANDExperimentDataset(Dataset):
         return cam_k_new
 
     def __len__(self):
-        return len(self.samples)
+        return self.num_pose_groups
+
+    def _sample_for_index(self, idx):
+        if not self.grouped_background_sampling:
+            return self.samples[idx]
+        variant = random.choices(
+            range(self.num_background_variants),
+            weights=self.background_variant_weights,
+            k=1,
+        )[0]
+        return self.samples[idx + variant * self.num_pose_groups]
 
     def __getitem__(self, idx):
-        sample = self.samples[idx]
+        sample = self._sample_for_index(idx)
         img_path = os.path.join(self.data_root, sample["img_relative_path"])
         ann_path = os.path.join(self.data_root, sample["ann_relative_path"])
 
@@ -239,18 +495,44 @@ class FreiHANDExperimentDataset(Dataset):
             raise FileNotFoundError(f"Failed to read image: {img_path}")
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         pose_gt_3d, cam_k_original, gt_pose_2d = self._load_annotation(ann_path)
-        hand_central_3d = pose_gt_3d[0].copy()
 
         projected_2d = self._project_3d_to_pixel(pose_gt_3d, cam_k_original)
         bbox = self._bbox_from_projected_joints(pose_gt_3d, projected_2d, img.shape)
         center, crop_side, crop_x1, crop_y1 = self._crop_params_from_bbox(bbox, img.shape)
-        img, crop_affine, resize_scale = self._crop_resize_image(img, crop_x1, crop_y1, crop_side)
-        cam_k_new = self._transform_camera_intrinsics(cam_k_original, crop_x1, crop_y1, resize_scale)
-
-        if self.use_annotation_uv and gt_pose_2d is not None:
-            gt_pose_2d = self._transform_keypoints(gt_pose_2d, crop_affine)
+        if self.augmentation_enabled:
+            (
+                img,
+                pose_gt_3d,
+                cam_k_new,
+                gt_pose_2d,
+                center,
+                crop_side,
+                crop_x1,
+                crop_y1,
+                resize_scale,
+            ) = self._apply_training_geometry(
+                img,
+                pose_gt_3d,
+                cam_k_original,
+                gt_pose_2d,
+                center,
+                crop_side,
+            )
+            img = self._apply_training_appearance(img, gt_pose_2d)
         else:
-            gt_pose_2d = self._project_3d_to_pixel(pose_gt_3d, cam_k_new)
+            img, crop_affine, resize_scale = self._crop_resize_image(
+                img, crop_x1, crop_y1, crop_side
+            )
+            cam_k_new = self._transform_camera_intrinsics(
+                cam_k_original, crop_x1, crop_y1, resize_scale
+            )
+
+            if self.use_annotation_uv and gt_pose_2d is not None:
+                gt_pose_2d = self._transform_keypoints(gt_pose_2d, crop_affine)
+            else:
+                gt_pose_2d = self._project_3d_to_pixel(pose_gt_3d, cam_k_new)
+
+        hand_central_3d = pose_gt_3d[0].copy()
 
         img = img.transpose((2, 0, 1))
         img_tensor = torch.from_numpy(img.astype(np.float32) / 255.0)

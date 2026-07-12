@@ -77,6 +77,8 @@ def main():
 
     system = FreiHANDPoseLightningModule(
         lr=learning_rate,
+        backbone_lr=config["training"].get("backbone_learning_rate", learning_rate),
+        backbone_freeze_epochs=config["training"].get("backbone_freeze_epochs", 0),
         fastvit_weights_path=config["model"]["fastvit_weights_path"],
         num_joints=21,
     )
