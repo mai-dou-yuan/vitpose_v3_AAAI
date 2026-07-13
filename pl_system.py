@@ -6,6 +6,7 @@ import pickle
 import torch
 import torch.nn as nn
 import pytorch_lightning as pl
+from models.HandBackRegressionHead import HandBackRegressionHead
 from models.HandBackResidualNet import HandBackResidualNet
 from models.model_PoseEstimationModel import PoseEstimationModel
 from models.model_vit import ViTFeatureExtractor
@@ -16,6 +17,7 @@ from models.ChannelWiseGatedFusion import ChannelWiseGatedFusion
 from utils.PositionEmbeddingSine import PositionEmbeddingSine
 from models.Pose3DRegressionHead import Pose3DRegressionHead
 from utils.project_3d_to_2d_batch_with_distortion import project_3d_to_2d_batch_with_distortion
+from models.LightweightBackFeatureExtractor import LightweightBackFeatureExtractor
 
 
 class RMSNorm(nn.Module):
@@ -169,6 +171,7 @@ class PoseSelfAttentionLayer(nn.Module):
         
         return x
 
+
 class PoseLightningModule(pl.LightningModule):
     def __init__(self, lr=1e-3, num_joints=21, local_model_dir=None, feature_dim=768, layers=[3, 6, -1],
                   upsample_dim=512, num_refine_layers=3): # 默认层数建议设为3
@@ -201,10 +204,24 @@ class PoseLightningModule(pl.LightningModule):
             hidden_dim=256,
             out_dim=self.upsample_dim      
         )
-        
+
         # 3. Positional Embedding for Feature Map (Memory)
-        self.pos_embed_layer = PositionEmbeddingSine(num_pos_feats=upsample_dim // 2, normalize=True)
-        
+        # self.pos_embed_layer = PositionEmbeddingSine(num_pos_feats=upsample_dim // 2, normalize=True)
+        # 定义特征图尺寸 (请根据实际情况修改)
+        self.h_palm, self.w_palm = 96, 96  # ViT(16) -> Upsample(4x)
+        self.h_back, self.w_back = 42, 42  # 假设手背网络输出是 
+
+        # 可学习的位置编码 (Learnable Positional Embeddings)
+        # Shape: [1, H*W, C]
+        self.pos_embed_palm = nn.Parameter(torch.randn(1, self.h_palm * self.w_palm, self.upsample_dim))
+        self.pos_embed_back = nn.Parameter(torch.randn(1, self.h_back * self.w_back, self.upsample_dim))
+
+        # 初始化
+        nn.init.trunc_normal_(self.pos_embed_palm, std=0.02)
+        nn.init.trunc_normal_(self.pos_embed_back, std=0.02)
+
+
+
         # 4. Learnable Joint Tokens & Queries (替换原有的 2D Sample 逻辑)
         # [1, 21, 256]
         self.joint_tokens = nn.Parameter(torch.randn(1, num_joints, upsample_dim))
@@ -214,7 +231,7 @@ class PoseLightningModule(pl.LightningModule):
         nn.init.normal_(self.joint_tokens, std=0.02)
         nn.init.normal_(self.joint_token_pos, std=0.02)
 
-        # 5. Transformer Layers
+        # Transformer Layers
         # 结构：每一层包含一个 Self-Attn 和一个 Cross-Attn
         self.layers_sa = nn.ModuleList([
             PoseSelfAttentionLayer(
@@ -236,6 +253,12 @@ class PoseLightningModule(pl.LightningModule):
             for _ in range(num_refine_layers)
         ])
         
+        self.back_feature_extractor = LightweightBackFeatureExtractor(
+            out_channels=self.upsample_dim, 
+            pretrained=True
+        )
+
+
         # 6. Regression Head (Shared or Independent, here shared for simplicity)
         self.pose_3d_head_PR = Pose3DRegressionHead(
             in_channels=upsample_dim, 
@@ -244,8 +267,14 @@ class PoseLightningModule(pl.LightningModule):
             dropout=0.1,
         )
         
-        # self.residual_branch = HandBackResidualNet(num_joints=num_joints, hidden_dim=256)
         
+        self.back_regression_head = HandBackRegressionHead(
+            in_channels=self.upsample_dim, # 512
+            num_joints=num_joints,         # 21
+            hidden_dim=256
+        )
+
+
         # 损失函数
         self.criterion = nn.MSELoss()
         
@@ -262,14 +291,14 @@ class PoseLightningModule(pl.LightningModule):
         loss = 0.5 * (precision * mse_term + pred_logvar)
         return loss.mean()
         
-    def forward(self, x,):
+    def forward(self, x, hand_back):
         results = {}
         B = x.shape[0]
         
-        # 1. 特征提取 (ViT)
+        # 特征提取 (ViT)
         features_dict = self.vitmodel(x) 
         
-        # 2. 特征重构与上采样
+        # 特征重构与上采样
         extracted_features = []
         for layer_id in self.layers:
             feat = features_dict[layer_id]
@@ -285,13 +314,15 @@ class PoseLightningModule(pl.LightningModule):
             up_feat = self.upsample_heads[i](feat)
             upsampled_features.append(up_feat)
         
-        # 3. 全局特征融合 (Memory)
+        # 全局特征融合 (Memory)
         # global_feature_map: [B, 256, 64, 64]
-        global_feature_map = self.fuse_block(upsampled_features) 
-
-        # 4. 准备 Transformer 输入
+        global_feature_map = self.fuse_block(upsampled_features) # torch.Size([12, 512, 96, 96])
+        # [B, C, H, W] -> [B, L, C]
+        memory_palm = global_feature_map.flatten(2).transpose(1, 2)
         # Memory Pos Embed
-        pos_embed_map = self.pos_embed_layer(global_feature_map)
+        # pos_embed_map = self.pos_embed_layer(global_feature_map)
+        pos_palm = self.pos_embed_palm.expand(B, -1, -1)
+
         
         # Query Tokens (Learnable) - 扩展到 Batch 维度
         curr_tokens = self.joint_tokens.expand(B, -1, -1)   # [B, 21, 256]
@@ -300,7 +331,7 @@ class PoseLightningModule(pl.LightningModule):
         # 5. Transformer Loop: Self-Attn -> Cross-Attn -> Predict
         all_stage_preds = []
         all_stage_logvars = []
-        
+
         for i in range(self.num_refine_layers):
             # Step A: Self Attention (Token 之间交互)
             curr_tokens = self.layers_sa[i](
@@ -311,11 +342,12 @@ class PoseLightningModule(pl.LightningModule):
             # Step B: Cross Attention (Token 查询全局特征)
             curr_tokens = self.layers_ca[i](
                 tgt=curr_tokens,
-                memory=global_feature_map,
+                memory=memory_palm,
                 query_pos=query_pos,
-                memory_pos=pos_embed_map
+                memory_pos=pos_palm,
+
             )
-            
+
             # Step C: Regression (Deep Supervision)
             raw_pred = self.pose_3d_head_PR(curr_tokens) 
             
@@ -325,14 +357,38 @@ class PoseLightningModule(pl.LightningModule):
             all_stage_preds.append(stage_pred_mu)
             all_stage_logvars.append(stage_pred_logvar)
 
-        # 取最后一个 Stage 作为最终结果
-        pred_pose_3d = all_stage_preds[-1]
-        pred_logvar_3d = all_stage_logvars[-1]
+        # 获取 Transformer 最终预测的手掌 3D 姿态 (Palm-Only Result)
+        palm_pose_3d = all_stage_preds[-1]
+        palm_logvar_3d = all_stage_logvars[-1]
+           
+        # 手背残差分支 (Back Residual Branch)
+        back_feature_map = self.back_feature_extractor(hand_back) # [B, 512, 11, 11]
+        # 计算残差 (Delta)
+        delta_pose = self.back_regression_head(back_feature_map) # [B, 21, 3]
+
+        #Root-Relative 融合
+        # 取出 Transformer 预测的 Root (通常是 idx 0，手腕)
+        root_idx = 0 
+        pred_root = palm_pose_3d[:, root_idx:root_idx+1, :] # [B, 1, 3]
         
+        # 将预测转为相对坐标 (去掉平移影响)
+        pred_relative = palm_pose_3d - pred_root
         
-        results["pose3d"] = pred_pose_3d 
-        results["pose3d_logvar"] = pred_logvar_3d
-        results["all_stage_pose3d"] = all_stage_preds 
+        # 将残差加在相对坐标上 (修正姿态，不修正位置)
+        # 注意：这里假设 delta_pose 也是相对坐标修正量
+        refined_relative = pred_relative + delta_pose
+        
+        # 把 Root 加回去 (恢复绝对坐标)
+        final_pose_3d = refined_relative + pred_root
+
+        # 保存结果
+        results["pose3d_palm_only"] = palm_pose_3d
+        results["pose3d"] = final_pose_3d 
+        results["pose3d_logvar"] = palm_logvar_3d # Logvar 通常延用 Transformer 的
+        
+        # Deep Supervision 处理：
+        # 之前的层也可以加残差，但最简单的是只修正最后一层
+        results["all_stage_pose3d"] = all_stage_preds[:-1] + [final_pose_3d] # list中+表示合并
         results["all_stage_logvars"] = all_stage_logvars
         
         return results
@@ -347,8 +403,8 @@ class PoseLightningModule(pl.LightningModule):
         gt_pose_2d = batch['gt_pose_2d'] # 来自 dataset，已经包含了畸变
         cam_k = batch['cam_k']
         dist_coeffs = batch['dist_coeffs'] 
-        
-        results = self(imgs)
+        hand_back = batch["hand_back"]
+        results = self(imgs, hand_back)
         pred_pose_3d = results['pose3d']
         
         # 计算 Loss (GNLL Loss + Deep Supervision)
@@ -403,8 +459,8 @@ class PoseLightningModule(pl.LightningModule):
     def validation_step(self, batch, batch_idx):
         imgs = batch['img']
         gt_pose = batch['gt_pose']
-        
-        results = self(imgs)
+        hand_back = batch["hand_back"]
+        results = self(imgs, hand_back)
         # self._save_batch_visuals(batch, results, batch_idx, mode='val')
         pred_mu = results['pose3d']
         pred_logvar = results['pose3d_logvar']
@@ -418,8 +474,8 @@ class PoseLightningModule(pl.LightningModule):
     def test_step(self, batch, batch_idx):
         imgs = batch['img']
         gt_pose = batch['gt_pose']
-        
-        results = self(imgs)
+        hand_back = batch["hand_back"]
+        results = self(imgs, hand_back)
         self._save_batch_visuals(batch, results, batch_idx, mode='test')
         pred_mu = results['pose3d']
         pred_logvar = results['pose3d_logvar']
@@ -496,3 +552,4 @@ class PoseLightningModule(pl.LightningModule):
                 "monitor": "val_loss"
             }
         }
+    

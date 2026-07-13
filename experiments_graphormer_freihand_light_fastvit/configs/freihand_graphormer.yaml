@@ -1,0 +1,55 @@
+data:
+  root: "FreiHAND"
+  # root: "FreiHAND_sampled_train_quarter"
+  image_size: 224
+  val_split: "evaluation"
+  test_split: "test"
+  use_annotation_uv: true
+  # FreiHAND contains four background variants for each of 32,560 poses.
+  # Draw one variant per pose and epoch instead of repeating the same 3D label
+  # four times in every epoch.
+  grouped_background_sampling: true
+  background_variant_weights: [0.25, 0.25, 0.25, 0.25]
+  augmentation:
+    enabled: true
+    center_jitter: 0.07
+    scale_range: [0.85, 1.20]
+    rotation_probability: 0.60
+    max_rotation_degrees: 30.0
+    color_jitter_probability: 0.80
+    brightness: 0.20
+    contrast: 0.20
+    saturation: 0.15
+    hue: 0.03
+    degradation_probability: 0.25
+    gaussian_blur_sigma: [0.10, 1.20]
+    noise_std: [0.005, 0.020]
+    jpeg_quality: [70, 95]
+    occlusion_probability: 0.20
+    occlusion_area_range: [0.02, 0.10]
+
+training:
+  batch_size: 128
+  max_epochs: 120
+  num_workers: 8
+  learning_rate: 0.0001
+  backbone_learning_rate: 0.00001
+  backbone_freeze_epochs: 5
+  accelerator: "auto"
+  devices: 1
+  precision: 32
+  gradient_clip_val: 1.0
+  log_every_n_steps: 100
+  early_stop_patience: 24
+
+model:
+  backbone: "fastvit_ma36"
+  fastvit_weights_path: "fastvit_ma36_timm/weights/fastvit_ma36.apple_in1k.pth"
+  ckpt_path: ""
+
+output:
+  checkpoint_dir: "experiments_graphormer_freihand_light_fastvit/outputs/checkpoints"
+  default_root_dir: "experiments_graphormer_freihand_light_fastvit/outputs"
+  save_top_k: 3
+
+seed: 42

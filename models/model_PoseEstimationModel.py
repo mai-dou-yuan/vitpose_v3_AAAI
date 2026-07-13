@@ -90,6 +90,50 @@ class ViTPoseFusionBlock(nn.Module):
         return output
 
 
+class LightweightBackFusion(nn.Module):
+    """
+    专为手背图像设计的轻量级特征融合模块。
+    采用极简的 Top-Down FPN 和双线性插值上采样，降低计算量并防止对噪声过拟合。
+    """
+    def __init__(self, in_channels, hidden_dim=128, out_dim=512):
+        super().__init__()
+        # 1. 降维映射 (减少计算量)
+        self.projs = nn.ModuleList([
+            nn.Conv2d(in_channels, hidden_dim, kernel_size=1) for _ in range(3)
+        ])
+        
+        # 2. 轻量级平滑卷积 (使用深度可分离卷积或组卷积降低参数)
+        self.smooth = nn.ModuleList([
+            nn.Conv2d(hidden_dim, hidden_dim, kernel_size=3, padding=1, groups=hidden_dim) 
+            for _ in range(3)
+        ])
+        
+        # 3. 最终的简单上采样 (抛弃沉重的 Deconv，直接使用双线性插值 + 1x1 Conv)
+        # 假设输入特征图是 16x16，我们需要放大 4 倍到 64x64
+        self.final_upsample = nn.Sequential(
+            nn.Upsample(scale_factor=4, mode='bilinear', align_corners=False),
+            nn.Conv2d(hidden_dim, out_dim, kernel_size=1),
+            nn.BatchNorm2d(out_dim),
+            nn.ReLU(inplace=True)
+        )
+
+    def forward(self, features):
+        # features: [feat_shallow, feat_mid, feat_deep]
+        p_shallow = self.projs[0](features[0])
+        p_mid = self.projs[1](features[1])
+        p_deep = self.projs[2](features[2])
+        
+        # 极简 Top-Down 融合 (只取大尺度特征，忽略 PANet 的 Bottom-Up)
+        f_mid = p_mid + p_deep
+        f_shallow = p_shallow + f_mid
+        
+        # 平滑处理
+        f_shallow = self.smooth[0](f_shallow)
+        
+        # 直接对融合了全局信息的高分辨率浅层特征进行上采样
+        out = self.final_upsample(f_shallow)
+        return out
+
 # class PoseEstimationModel(nn.Module):
 #     def __init__(self, num_joints=21, feature_dim=768, img_size=224, patch_size=14, layers=[3, 6, -1]):
 #         """
