@@ -1,73 +1,140 @@
-# 系统与编辑器
+# OS、编辑器与本地配置
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
 *.swp
 *.swo
+*~
+.env
+.env.*
+!.env.example
 
-# Python
+# Python、虚拟环境与 Jupyter
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
 .Python
+.venv/
+venv/
+ENV/
 env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# 构建产物与依赖缓存
 build/
-develop-eggs/
 dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
 *.egg-info/
 .installed.cfg
 *.egg
-
-# 虚拟环境
-venv/
-ENV/
-.env
-.venv
-
-# Jupyter
-.ipynb_checkpoints/
-*.ipynb
-
-# 日志、缓存与临时文件
-logs/
-*.log
+pip-wheel-metadata/
 cache/
-temp/
 tmp/
+temp/
 *.tmp
 
-# 模型与数据（根据项目结构调整）
-checkpoints/
-lightning_logs/
-exp_files/
-save_path_5/
+# 模型权重、导出模型与中间特征
+*.ckpt
 *.pth
 *.pt
-*.ckpt
-*.h5
+*.pth.tar
+*.safetensors
 *.onnx
+*.engine
+*.trt
+*.h5
+*.hdf5
 *.pb
+*.tflite
+*.bin
+*.weights
+*.pkl
+*.pickle
+*.joblib
+*.npy
+*.npz
+*.mat
+
+# 本项目中的权重、训练运行目录与实验产物
+/checkpoints/
+/pretrained_weights/
+/pre_train/checkpoints/
+/dinov2-base-local/
+/lightning_logs/
+/outputs/
+/exp_files/
+/save_path_*/
+/contrast_exp/*/checkpoints/
+/contrast_exp/*/outputs/
+/experiments_graphormer_dexycb/outputs/
+/experiments_graphormer_freihand/outputs/
+/experiments_graphormer_freihand/random_crop_visualization_50/
+/experiments_graphormer_freihand_light_fastvit/dataset_visualization_samples/
+/vitpose_official_backbone_compare/comparison_results/
+
+# 数据集与数据下载目录（datasets/ 是源码目录，保留）
+/FreiHAND/
+/dexycb/
+/training/
+/evaluation/
+/datasets/data/
+/datasets/dataset/
+/datasets/downloads/
+/datasets/raw/
+/datasets/processed/
+
+# 训练日志、TensorBoard、可视化与推理结果
+logs/
+*.log
+*.log.*
+events.out.tfevents.*
+wandb/
+tensorboard/
+mlruns/
+/plots/
+/vis_output/
+/vis_outputs/
+/vis_result/
+/specific_images_results/
+
+# 图片、视频与其他二进制媒体
 *.png
 *.jpg
+*.jpeg
+*.gif
+*.bmp
+*.tif
+*.tiff
+*.webp
+*.svg
+*.mp4
+*.avi
+*.mov
+*.mkv
 
-# Docker
-.dockerignore
-Dockerfile.local
-
-# 其他常见
+# 压缩包与备份文件
 *.zip
+*.tar
 *.tar.gz
-*.npz
-*.npy
-*.mat
-*.pkl
+*.tgz
+*.gz
+*.bz2
+*.xz
+*.7z
+*.rar
+*.bak
+*.bak_*
+*.before_*
+
+# 下载过程留下的文件
+wget-log
+*.part
+*.download
