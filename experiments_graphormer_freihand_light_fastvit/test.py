@@ -60,6 +60,7 @@ def main():
         batch_size=config["training"]["batch_size"],
         num_workers=config["training"]["num_workers"],
         shuffle=False,
+        pin_memory=config["training"].get("pin_memory", False),
     )
 
     print(f"测试集加载完成: {len(test_dataset)}")
@@ -70,7 +71,9 @@ def main():
             "backbone_learning_rate", config["training"]["learning_rate"]
         ),
         backbone_freeze_epochs=config["training"].get("backbone_freeze_epochs", 0),
-        fastvit_weights_path=config["model"]["fastvit_weights_path"],
+        vitpose_config_path=config["model"]["vitpose_config_path"],
+        vitpose_checkpoint_path=config["model"]["vitpose_checkpoint_path"],
+        vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
         num_joints=21,
     )
 

@@ -58,6 +58,7 @@ def main():
     max_epochs = config["training"]["max_epochs"]
     num_workers = config["training"]["num_workers"]
     learning_rate = config["training"]["learning_rate"]
+    pin_memory = config["training"].get("pin_memory", False)
 
     checkpoint_dir = args.checkpoint_dir or config["output"]["checkpoint_dir"]
     resume_ckpt_path = args.ckpt_path or config["model"].get("ckpt_path") or None
@@ -66,9 +67,15 @@ def main():
 
     print(f"正在加载 FreiHAND 数据: {config['data']['root']}")
     datasets = build_datasets(config)
-    train_loader = build_dataloader(datasets["train"], batch_size, num_workers, shuffle=True)
-    val_loader = build_dataloader(datasets["val"], batch_size, num_workers, shuffle=False)
-    test_loader = build_dataloader(datasets["test"], batch_size, num_workers, shuffle=False)
+    train_loader = build_dataloader(
+        datasets["train"], batch_size, num_workers, shuffle=True, pin_memory=pin_memory
+    )
+    val_loader = build_dataloader(
+        datasets["val"], batch_size, num_workers, shuffle=False, pin_memory=pin_memory
+    )
+    test_loader = build_dataloader(
+        datasets["test"], batch_size, num_workers, shuffle=False, pin_memory=pin_memory
+    )
 
     print(
         f"数据加载完成 -> 训练集: {len(datasets['train'])}, "
@@ -79,7 +86,9 @@ def main():
         lr=learning_rate,
         backbone_lr=config["training"].get("backbone_learning_rate", learning_rate),
         backbone_freeze_epochs=config["training"].get("backbone_freeze_epochs", 0),
-        fastvit_weights_path=config["model"]["fastvit_weights_path"],
+        vitpose_config_path=config["model"]["vitpose_config_path"],
+        vitpose_checkpoint_path=config["model"]["vitpose_checkpoint_path"],
+        vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
         num_joints=21,
     )
 

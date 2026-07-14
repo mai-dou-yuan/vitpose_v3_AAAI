@@ -33,8 +33,11 @@ def load_config(config_path):
 def normalize_config_paths(config, repo_root=None):
     repo_root = Path(repo_root or ROOT_DIR)
     config["data"]["root"] = resolve_path(repo_root, config["data"]["root"])
-    config["model"]["fastvit_weights_path"] = resolve_path(
-        repo_root, config["model"]["fastvit_weights_path"]
+    config["model"]["vitpose_config_path"] = resolve_path(
+        repo_root, config["model"]["vitpose_config_path"]
+    )
+    config["model"]["vitpose_checkpoint_path"] = resolve_path(
+        repo_root, config["model"]["vitpose_checkpoint_path"]
     )
     config["model"]["ckpt_path"] = resolve_path(repo_root, config["model"].get("ckpt_path"))
     config["output"]["checkpoint_dir"] = resolve_path(repo_root, config["output"]["checkpoint_dir"])
@@ -64,14 +67,20 @@ def build_datasets(config):
     }
 
 
-def build_dataloader(dataset, batch_size, num_workers, shuffle):
+def build_dataloader(dataset, batch_size, num_workers, shuffle, pin_memory=False):
+    """Create a DataLoader with a CUDA-compatible memory-pinning setting.
+
+    ``pin_memory`` is deliberately configurable rather than hard-coded.  Some
+    PyTorch/CUDA combinations fail in the background pin-memory thread before
+    the first validation batch is evaluated.
+    """
     persistent_workers = bool(num_workers and num_workers > 0)
     return DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=shuffle,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=pin_memory,
         persistent_workers=persistent_workers,
     )
 
