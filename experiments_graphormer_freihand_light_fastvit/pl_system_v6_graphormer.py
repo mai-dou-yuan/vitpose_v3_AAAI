@@ -3,11 +3,13 @@ import os
 import pdb
 import pickle
 from pathlib import Path
-import timm
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import pytorch_lightning as pl
+from pretrain_vitpose_pkl_and_call.load_vitpose_plus_backbone import (
+    ViTPosePlusBackbone,
+)
 from models.HandBackResidualNet import HandBackResidualNet
 from models.model_PoseEstimationModel import PoseEstimationModel
 
@@ -20,59 +22,41 @@ from models.LightweightBackFeatureExtractor import LightweightBackFeatureExtract
 from torch.utils.checkpoint import checkpoint
 
 
-class FastViTMA36Backbone(nn.Module):
-    """Trainable timm FastViT-MA36 loaded strictly from a local checkpoint."""
+class ViTPosePlusBBackbone(nn.Module):
+    """ViTPose++-B backbone adapter for the existing Graphormer input contract."""
 
-    model_name = "fastvit_ma36"
+    model_name = "vitpose_plus_base"
 
-    def __init__(self, weights_path):
+    def __init__(self, config_path, checkpoint_path, dataset_source=5):
         super().__init__()
-        weights_path = Path(weights_path).expanduser().resolve()
-        if not weights_path.is_file():
-            raise FileNotFoundError(f"FastViT checkpoint not found: {weights_path}")
-
-        # Keep the original 1000-class head until after loading so that the
-        # ImageNet checkpoint is validated against the complete architecture.
-        self.backbone = timm.create_model(self.model_name, pretrained=False)
-        checkpoint_data = torch.load(weights_path, map_location="cpu")
-        if not isinstance(checkpoint_data, dict) or "state_dict" not in checkpoint_data:
-            raise ValueError(
-                f"Expected a checkpoint dict containing 'state_dict': {weights_path}"
-            )
-        checkpoint_model_name = checkpoint_data.get("model_name")
-        if checkpoint_model_name not in (None, self.model_name):
-            raise ValueError(
-                f"Checkpoint model is {checkpoint_model_name!r}, expected {self.model_name!r}"
-            )
-        self.backbone.load_state_dict(checkpoint_data["state_dict"], strict=True)
-        self.weights_path = str(weights_path)
-
-        # Graphormer consumes the spatial tensor from forward_features; remove
-        # the unused ImageNet classifier only after strict checkpoint loading.
-        self.backbone.reset_classifier(num_classes=0, global_pool="")
-        self.feature_dim = int(self.backbone.num_features)
-
-        pretrained_cfg = checkpoint_data.get("pretrained_cfg") or self.backbone.pretrained_cfg
-        image_mean = pretrained_cfg.get("mean", (0.485, 0.456, 0.406))
-        image_std = pretrained_cfg.get("std", (0.229, 0.224, 0.225))
-
-        self.register_buffer(
-            "image_mean", torch.tensor(image_mean, dtype=torch.float32).view(1, 3, 1, 1)
+        self.backbone = ViTPosePlusBackbone(
+            config_path=Path(config_path).expanduser().resolve(),
+            checkpoint_path=Path(checkpoint_path).expanduser().resolve(),
+            freeze=False,
+            device="cpu",
+            interpolate_pos_encoding=False,
         )
-        self.register_buffer(
-            "image_std", torch.tensor(image_std, dtype=torch.float32).view(1, 3, 1, 1)
-        )
-    def normalize(self, image):
-        if not image.is_floating_point():
-            image = image.float()
-        mean = self.image_mean.to(device=image.device, dtype=image.dtype)
-        std = self.image_std.to(device=image.device, dtype=image.dtype)
-        return (image - mean) / std
+        self.dataset_source = int(dataset_source)
+        if not 0 <= self.dataset_source < self.backbone.backbone.num_expert:
+            raise ValueError(
+                f"dataset_source must be in [0, {self.backbone.backbone.num_expert - 1}], "
+                f"got {self.dataset_source}"
+            )
+        self.feature_dim = int(self.backbone.out_channels)
+        self.config_path = str(self.backbone.config_path)
+        self.checkpoint_path = str(self.backbone.checkpoint_path)
 
     def forward(self, image):
-        # The dataset supplies [0, 1] RGB. Normalize exactly once, only here.
-        normalized_image = self.normalize(image)
-        return self.backbone.forward_features(normalized_image)
+        # FreiHAND supplies top-down RGB crops in [0, 1]. Reuse the checkpoint's
+        # canonical 256x192 resize and ImageNet normalization exactly once here.
+        model_device = self.backbone.backbone.patch_embed.proj.weight.device
+        self.backbone.device = model_device
+        normalized_image = self.backbone.preprocess(
+            image, input_color="RGB", input_range="0_1"
+        )
+        return self.backbone(
+            normalized_image, dataset_source=self.dataset_source
+        )
 
 
 class RMSNorm(nn.Module):
@@ -401,7 +385,8 @@ class HandGraphormerLayer(nn.Module):
 
 class PoseLightningModule(pl.LightningModule):
     def __init__(self, lr=1e-3, backbone_lr=None, backbone_freeze_epochs=0,
-                 num_joints=21, fastvit_weights_path=None, feature_dim=None, layers=[3, 6, -1],
+                 num_joints=21, vitpose_config_path=None, vitpose_checkpoint_path=None,
+                 vitpose_dataset_source=5, feature_dim=None, layers=[3, 6, -1],
                  upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True): # 默认层数建议设为3
         super().__init__()
         self.save_hyperparameters() 
@@ -411,7 +396,11 @@ class PoseLightningModule(pl.LightningModule):
         self.use_gradient_checkpointing = use_gradient_checkpointing
         
         # 1. Backbone
-        self.vitmodel = FastViTMA36Backbone(weights_path=fastvit_weights_path)
+        self.vitmodel = ViTPosePlusBBackbone(
+            config_path=vitpose_config_path,
+            checkpoint_path=vitpose_checkpoint_path,
+            dataset_source=vitpose_dataset_source,
+        )
         self.backbone_lr = float(backbone_lr if backbone_lr is not None else lr)
         self.backbone_freeze_epochs = int(backbone_freeze_epochs)
         self._backbone_is_frozen = False
@@ -422,9 +411,9 @@ class PoseLightningModule(pl.LightningModule):
         if feature_dim is not None and int(feature_dim) != actual_feature_dim:
             raise ValueError(
                 f"Configured feature_dim={feature_dim}, but {self.vitmodel.model_name} "
-                f"forward_features outputs {actual_feature_dim} channels"
+                f"outputs {actual_feature_dim} channels"
             )
-        # Project FastViT's final spatial feature map into decoder memory.
+        # Project ViTPose++-B's final spatial feature map into decoder memory.
         self.backbone_projection = nn.Conv2d(
             actual_feature_dim, self.upsample_dim, kernel_size=1
         )
@@ -554,7 +543,7 @@ class PoseLightningModule(pl.LightningModule):
         feature_map = self.vitmodel(x)
         if feature_map.ndim != 4:
             raise ValueError(
-                f"FastViT forward_features must return [B, C, H, W], got "
+                f"ViTPose++-B backbone must return [B, C, H, W], got "
                 f"{tuple(feature_map.shape)}"
             )
         global_feature_map = self.backbone_projection(feature_map)
@@ -801,7 +790,7 @@ class PoseLightningModule(pl.LightningModule):
             
     
     def configure_optimizers(self):
-        # Keep frozen FastViT parameters in the optimizer so they can be
+        # Keep frozen ViTPose parameters in the optimizer so they can be
         # unfrozen without rebuilding optimizer state after the warm-up phase.
         backbone_params = list(self.vitmodel.parameters())
         backbone_param_ids = {id(parameter) for parameter in backbone_params}
@@ -814,7 +803,7 @@ class PoseLightningModule(pl.LightningModule):
         optimizer = torch.optim.AdamW(
             [
                 {"params": task_params, "lr": self.hparams.lr, "name": "pose_head"},
-                {"params": backbone_params, "lr": self.backbone_lr, "name": "fastvit"},
+                {"params": backbone_params, "lr": self.backbone_lr, "name": "vitpose"},
             ],
             weight_decay=0.04
         )
