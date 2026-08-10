@@ -195,7 +195,9 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         gt_pose = batch["gt_pose"]
         gt_pose_2d = batch["gt_pose_2d"]
         cam_k = batch["cam_k"]
-        results = self(imgs, imgs)
+        results = self(
+            imgs, imgs, cam_k=cam_k, root_3d=batch["origin_3d"]
+        )
         gt_pose_relative = self._make_root_relative(gt_pose)
         valid_mask = self._joint_valid_mask(batch, gt_pose)
         gt_wrist = gt_pose[:, self.root_joint_idx : self.root_joint_idx + 1, :]
@@ -279,7 +281,9 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         gt_pose = batch["gt_pose"]
         gt_pose_2d = batch["gt_pose_2d"]
         cam_k = batch["cam_k"]
-        results = self(imgs, imgs)
+        results = self(
+            imgs, imgs, cam_k=cam_k, root_3d=batch["origin_3d"]
+        )
         gt_pose_relative = self._make_root_relative(gt_pose)
         valid_mask = self._joint_valid_mask(batch, gt_pose)
         gt_wrist = gt_pose[:, self.root_joint_idx : self.root_joint_idx + 1, :]
@@ -344,7 +348,9 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         gt_pose = batch["gt_pose"]
         gt_pose_2d = batch["gt_pose_2d"]
         cam_k = batch["cam_k"]
-        results = self(imgs, imgs)
+        results = self(
+            imgs, imgs, cam_k=cam_k, root_3d=batch["origin_3d"]
+        )
         gt_pose_relative = self._make_root_relative(gt_pose)
         valid_mask = self._joint_valid_mask(batch, gt_pose)
         gt_wrist = gt_pose[:, self.root_joint_idx : self.root_joint_idx + 1, :]

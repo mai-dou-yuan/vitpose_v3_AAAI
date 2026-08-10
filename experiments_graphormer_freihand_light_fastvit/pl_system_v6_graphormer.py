@@ -85,14 +85,55 @@ class SwiGLU(nn.Module):
     def forward(self, x):
         return self.w_down(self.act(self.w_gate(x)) * self.w_up(x))
 
+
+def refinement_attention_mode(layer_index):
+    """Return the repeating local, local, full refinement schedule."""
+    return "full" if layer_index % 3 == 2 else "local"
+
+
+def project_camera_joints_to_image(joints_3d, cam_k, image_size, eps=1e-6):
+    """Project camera-coordinate XYZ joints to input-image pixel coordinates.
+
+    Invalid/behind-camera predictions are mapped to the image centre so that an
+    unstable early prediction cannot feed NaNs into ``grid_sample``. Valid
+    projections remain differentiable with respect to the 3D joints.
+    """
+    if joints_3d.ndim != 3 or joints_3d.shape[-1] != 3:
+        raise ValueError(f"joints_3d must be [B, N, 3], got {tuple(joints_3d.shape)}")
+    if cam_k.ndim != 3 or cam_k.shape[-2:] != (3, 3):
+        raise ValueError(f"cam_k must be [B, 3, 3], got {tuple(cam_k.shape)}")
+
+    image_h, image_w = image_size
+    points_homo = torch.matmul(joints_3d, cam_k.transpose(1, 2))
+    depth = points_homo[..., 2:3]
+    valid = torch.isfinite(points_homo).all(dim=-1, keepdim=True) & (depth > eps)
+    safe_depth = torch.where(valid, depth, torch.ones_like(depth))
+    points_2d = points_homo[..., :2] / safe_depth
+    image_centre = points_2d.new_tensor(
+        [(float(image_w) - 1.0) / 2.0, (float(image_h) - 1.0) / 2.0]
+    )
+    return torch.where(valid.expand_as(points_2d), points_2d, image_centre)
+
 class PoseRefinementLayer(nn.Module):
     """
     Cross Attention Layer: 
     Query = Joint Tokens
     Key/Value = Global Feature Map (Memory)
     """
-    def __init__(self, d_model, n_head=8, dim_feedforward=None, dropout=0.2):
+    def __init__(self, d_model, n_head=8, dim_feedforward=None, dropout=0.2,
+                 attention_mode="full", local_grid_size=5,
+                 local_grid_radius=2.0):
         super().__init__()
+        if attention_mode not in ("local", "full"):
+            raise ValueError(f"Unsupported cross-attention mode: {attention_mode}")
+        if local_grid_size < 1:
+            raise ValueError("local_grid_size must be positive")
+        if local_grid_radius < 0:
+            raise ValueError("local_grid_radius must be non-negative")
+
+        self.attention_mode = attention_mode
+        self.local_grid_size = int(local_grid_size)
+        self.local_grid_radius = float(local_grid_radius)
         
         if dim_feedforward is None:
             dim_feedforward = int(d_model * 4)
@@ -111,7 +152,68 @@ class PoseRefinementLayer(nn.Module):
         self.mlp = SwiGLU(d_model, dim_feedforward)
         self.dropout = nn.Dropout(dropout)
 
-    def forward(self, tgt, memory, query_pos=None, memory_pos=None):
+    def _sample_local_memory(self, memory, reference_points, image_size):
+        """Sample a feature-space neighbourhood for every joint.
+
+        Args:
+            memory: [B, C, Hf, Wf]
+            reference_points: [B, N, 2] input-image pixels in (x, y) order
+        Returns:
+            [B, N, K, C], where K = local_grid_size ** 2
+        """
+        if memory.ndim != 4:
+            raise ValueError("Local cross-attention requires memory [B, C, H, W]")
+        if reference_points is None or reference_points.ndim != 3:
+            raise ValueError("Local cross-attention requires reference_points [B, N, 2]")
+        if reference_points.shape[0] != memory.shape[0] or reference_points.shape[-1] != 2:
+            raise ValueError(
+                "reference_points must match memory batch and end in xy coordinates"
+            )
+
+        _, _, feature_h, feature_w = memory.shape
+        image_h, image_w = image_size
+        if image_h <= 0 or image_w <= 0:
+            raise ValueError(f"Invalid image_size: {image_size}")
+
+        # With align_corners=False this maps input pixel centres to the same
+        # normalized image coordinates used by the resized ViTPose feature map.
+        points = reference_points.to(device=memory.device, dtype=memory.dtype)
+        finite = torch.isfinite(points)
+        centre_x = points.new_tensor((float(image_w) - 1.0) / 2.0)
+        centre_y = points.new_tensor((float(image_h) - 1.0) / 2.0)
+        x = torch.where(finite[..., 0], points[..., 0], centre_x)
+        y = torch.where(finite[..., 1], points[..., 1], centre_y)
+        x = x.clamp(0.0, float(image_w) - 1.0)
+        y = y.clamp(0.0, float(image_h) - 1.0)
+        norm_x = 2.0 * (x + 0.5) / float(image_w) - 1.0
+        norm_y = 2.0 * (y + 0.5) / float(image_h) - 1.0
+        centres = torch.stack((norm_x, norm_y), dim=-1)  # [B, N, 2]
+
+        offsets_1d = torch.linspace(
+            -self.local_grid_radius,
+            self.local_grid_radius,
+            self.local_grid_size,
+            device=memory.device,
+            dtype=memory.dtype,
+        )
+        offset_y, offset_x = torch.meshgrid(offsets_1d, offsets_1d, indexing="ij")
+        offsets = torch.stack(
+            (2.0 * offset_x / float(feature_w), 2.0 * offset_y / float(feature_h)),
+            dim=-1,
+        ).reshape(1, 1, -1, 2)
+        sample_grid = centres.unsqueeze(2) + offsets  # [B, N, K, 2]
+
+        sampled = F.grid_sample(
+            memory,
+            sample_grid,
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=False,
+        )  # [B, C, N, K]
+        return sampled.permute(0, 2, 3, 1).contiguous()
+
+    def forward(self, tgt, memory, query_pos=None, memory_pos=None,
+                reference_points=None, image_size=None):
         """
         tgt:        [B, N, C]       - Joint Tokens
         memory:     [B, C, H, W]    - Global Feature Map
@@ -126,7 +228,30 @@ class PoseRefinementLayer(nn.Module):
         query = q_content + (query_pos if query_pos is not None else 0)
         
         # Key / Value Path
-        if memory.dim() == 4:
+        if self.attention_mode == "local":
+            if image_size is None:
+                raise ValueError("Local cross-attention requires image_size=(H, W)")
+            memory_local = self._sample_local_memory(
+                memory, reference_points, image_size
+            )  # [B, N, K, C]
+            if memory_pos is not None:
+                memory_pos_local = self._sample_local_memory(
+                    memory_pos, reference_points, image_size
+                )
+            else:
+                memory_pos_local = 0
+
+            bsz, num_joints, num_samples, channels = memory_local.shape
+            memory_flatten = memory_local.reshape(
+                bsz * num_joints, num_samples, channels
+            )
+            if isinstance(memory_pos_local, torch.Tensor):
+                m_pos_flatten = memory_pos_local.reshape(
+                    bsz * num_joints, num_samples, channels
+                )
+            else:
+                m_pos_flatten = 0
+        elif memory.dim() == 4:
             # [B, C, H, W] -> [B, H*W, C]
             memory_flatten = memory.permute(0, 2, 3, 1).flatten(1, 2)
             if memory_pos is not None:
@@ -141,12 +266,20 @@ class PoseRefinementLayer(nn.Module):
         key = k_content + m_pos_flatten
         value = memory_flatten
         
-        attn_out = self.cross_attention(
-            query=query,
-            key=key,
-            value=value,
-            is_causal=False
-        )
+        if self.attention_mode == "local":
+            # Each joint is its own one-query attention problem. Heads remain
+            # internal to GatedMultiHeadAttention: Q=[B*N,1,C], KV=[B*N,K,C].
+            query_local = query.reshape(bsz * num_joints, 1, channels)
+            attn_out = self.cross_attention(
+                query=query_local, key=key, value=value, is_causal=False
+            ).reshape(bsz, num_joints, channels)
+        else:
+            attn_out = self.cross_attention(
+                query=query,
+                key=key,
+                value=value,
+                is_causal=False
+            )
         
         tgt = tgt + self.dropout(attn_out)
         
@@ -387,7 +520,8 @@ class PoseLightningModule(pl.LightningModule):
     def __init__(self, lr=1e-3, backbone_lr=None, backbone_freeze_epochs=0,
                  num_joints=21, vitpose_config_path=None, vitpose_checkpoint_path=None,
                  vitpose_dataset_source=5, feature_dim=None, layers=[3, 6, -1],
-                 upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True): # 默认层数建议设为3
+                 upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True,
+                 local_grid_size=5, local_grid_radius=2.0): # 默认层数建议设为3
         super().__init__()
         self.save_hyperparameters() 
         self.upsample_dim = upsample_dim
@@ -457,8 +591,11 @@ class PoseLightningModule(pl.LightningModule):
                 n_head=8, 
                 dim_feedforward=1024,
                 dropout=0.1,
+                attention_mode=refinement_attention_mode(i),
+                local_grid_size=local_grid_size,
+                local_grid_radius=local_grid_radius,
             )
-            for _ in range(self.num_refine_layers)
+            for i in range(self.num_refine_layers)
         ])
         
 
@@ -536,9 +673,23 @@ class PoseLightningModule(pl.LightningModule):
             loss = precision * robust_dist + 0.5 * pred_logvar
             
             return self._masked_coordinate_mean(loss, valid_mask)
-    def forward(self, x, hand_back):
+    def forward(self, x, hand_back=None, cam_k=None, root_3d=None):
         results = {}
         B = x.shape[0]
+        image_size = x.shape[-2:]
+
+        if any(layer.attention_mode == "local" for layer in self.layers_ca):
+            if cam_k is None or root_3d is None:
+                raise ValueError(
+                    "Local cross-attention requires cam_k [B,3,3] and root_3d "
+                    "[B,3] (camera-coordinate wrist)."
+                )
+            cam_k = cam_k.to(device=x.device, dtype=x.dtype)
+            root_3d = root_3d.to(device=x.device, dtype=x.dtype)
+            if root_3d.ndim == 2:
+                root_3d = root_3d.unsqueeze(1)
+            if root_3d.shape != (B, 1, 3):
+                raise ValueError(f"root_3d must be [B,3] or [B,1,3], got {tuple(root_3d.shape)}")
         
         feature_map = self.vitmodel(x)
         if feature_map.ndim != 4:
@@ -559,8 +710,23 @@ class PoseLightningModule(pl.LightningModule):
         all_stage_preds = []
         all_stage_logvars = []
         all_stage_gates = [] # 用于记录 gate 值，分析手背利用率
+
+        # The first local layer also needs a current pose. Reuse the shared
+        # regression head (no new checkpoint parameters) to obtain an initial
+        # root-relative estimate from the learned joint tokens.
+        initial_raw_pred = self.pose_3d_head_PR(curr_tokens)
+        current_pose = initial_raw_pred[..., :3]
+        current_pose = current_pose - current_pose[:, 0:1, :]
         
         for i in range(self.num_refine_layers):
+            layer_ca = self.layers_ca[i]
+            reference_points = None
+            if layer_ca.attention_mode == "local":
+                camera_pose = current_pose + root_3d
+                reference_points = project_camera_joints_to_image(
+                    camera_pose, cam_k, image_size
+                )
+
             if self.training and self.use_gradient_checkpointing:
                 curr_tokens = checkpoint(
                     self.layers_sa[i],
@@ -570,20 +736,24 @@ class PoseLightningModule(pl.LightningModule):
                 )
 
                 curr_tokens = checkpoint(
-                    self.layers_ca[i],
+                    layer_ca,
                     curr_tokens,         
                     global_feature_map,  
                     query_pos,           
                     pos_embed_map,       
+                    reference_points,
+                    image_size,
                     use_reentrant=False
                 )
             else:
                 curr_tokens = self.layers_sa[i](x=curr_tokens, pos=query_pos)
-                curr_tokens = self.layers_ca[i](
+                curr_tokens = layer_ca(
                     tgt=curr_tokens,
                     memory=global_feature_map,
                     query_pos=query_pos,
-                    memory_pos=pos_embed_map
+                    memory_pos=pos_embed_map,
+                    reference_points=reference_points,
+                    image_size=image_size,
                 )
 
             raw_pred = self.pose_3d_head_PR(curr_tokens)
@@ -591,6 +761,7 @@ class PoseLightningModule(pl.LightningModule):
             # FreiHAND uses joint 0 as wrist; the model predicts a full root-relative set.
             stage_pred_mu = stage_pred_mu - stage_pred_mu[:, 0:1, :]
             stage_pred_logvar = raw_pred[..., 3:]
+            current_pose = stage_pred_mu
 
             all_stage_preds.append(stage_pred_mu)
             all_stage_logvars.append(stage_pred_logvar)
@@ -699,7 +870,8 @@ class PoseLightningModule(pl.LightningModule):
         cam_k = batch['cam_k']
         dist_coeffs = batch['dist_coeffs'] 
         hand_back = batch["hand_back"]
-        results = self(imgs, hand_back)
+        root_3d = batch.get("origin_3d", gt_pose[:, 0, :])
+        results = self(imgs, hand_back, cam_k=cam_k, root_3d=root_3d)
         pred_pose_3d = results['pose3d']
         
         # 计算 Loss (MPJPE + Deep Supervision)
@@ -724,7 +896,9 @@ class PoseLightningModule(pl.LightningModule):
         imgs = batch['img']
         gt_pose = batch['gt_pose']
         hand_back = batch["hand_back"]
-        results = self(imgs, hand_back)
+        cam_k = batch['cam_k']
+        root_3d = batch.get("origin_3d", gt_pose[:, 0, :])
+        results = self(imgs, hand_back, cam_k=cam_k, root_3d=root_3d)
         # self._save_batch_visuals(batch, results, batch_idx, mode='val')
         pred_mu = results['pose3d']
         val_loss = self._compute_mpjpe_3d(pred_mu, gt_pose)
@@ -739,7 +913,9 @@ class PoseLightningModule(pl.LightningModule):
         imgs = batch['img']
         gt_pose = batch['gt_pose']
         hand_back = batch["hand_back"]
-        results = self(imgs, hand_back)
+        cam_k = batch['cam_k']
+        root_3d = batch.get("origin_3d", gt_pose[:, 0, :])
+        results = self(imgs, hand_back, cam_k=cam_k, root_3d=root_3d)
         # self._save_batch_visuals(batch, results, batch_idx, mode='test')
         pred_mu = results['pose3d']
         test_loss = self._compute_mpjpe_3d(pred_mu, gt_pose)

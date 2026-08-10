@@ -52,6 +52,9 @@ model:
   # ViTPose++ experts: COCO/AIC/MPII/AP-10K/APT-36K/WholeBody = 0..5.
   # WholeBody is the closest pretraining source to cropped FreiHAND images.
   vitpose_dataset_source: 5
+  # Local CA samples a 5x5 neighbourhood spanning +/-2 feature-map cells.
+  local_grid_size: 5
+  local_grid_radius: 2.0
   ckpt_path: ""
 
 output:

@@ -89,6 +89,8 @@ def main():
         vitpose_config_path=config["model"]["vitpose_config_path"],
         vitpose_checkpoint_path=config["model"]["vitpose_checkpoint_path"],
         vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
+        local_grid_size=config["model"].get("local_grid_size", 5),
+        local_grid_radius=config["model"].get("local_grid_radius", 2.0),
         num_joints=21,
     )
 

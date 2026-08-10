@@ -33,9 +33,13 @@ def main():
         vitpose_config_path=model_cfg["vitpose_config_path"],
         vitpose_checkpoint_path=model_cfg["vitpose_checkpoint_path"],
         vitpose_dataset_source=model_cfg.get("vitpose_dataset_source", 5),
+        local_grid_size=model_cfg.get("local_grid_size", 5),
+        local_grid_radius=model_cfg.get("local_grid_radius", 2.0),
         num_joints=21,
-        use_gradient_checkpointing=False,
+        use_gradient_checkpointing=True,
     )
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = model.to(device)
     model.train()
 
     backbone_params = list(model.vitmodel.backbone.parameters())
@@ -78,8 +82,13 @@ def main():
 
     hook = model.vitmodel.register_forward_hook(capture_feature_shape)
     image_size = config["data"]["image_size"]
-    images = torch.rand(1, 3, image_size, image_size)
-    results = model(images, images)
+    images = torch.rand(1, 3, image_size, image_size, device=device)
+    cam_k = torch.tensor(
+        [[[500.0, 0.0, 111.5], [0.0, 500.0, 111.5], [0.0, 0.0, 1.0]]],
+        device=device,
+    )
+    root_3d = torch.tensor([[0.0, 0.0, 0.5]], device=device)
+    results = model(images, images, cam_k=cam_k, root_3d=root_3d)
     hook.remove()
 
     assert captured["feature_shape"] == (1, 768, 16, 12)
@@ -105,6 +114,7 @@ def main():
     )
     print(f"dataset_source={model_cfg.get('vitpose_dataset_source', 5)}")
     print(f"dataset_input_shape={tuple(images.shape)}")
+    print(f"device={device}")
     print(f"feature_map_shape={captured['feature_shape']}")
     print(f"graphormer_output_shape={tuple(results['pose3d'].shape)}")
     print(f"vitpose_trainable_params={sum(p.numel() for p in backbone_params):,}")
