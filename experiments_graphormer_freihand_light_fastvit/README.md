@@ -3,14 +3,47 @@
 This directory provides a standalone training/testing entry for FreiHAND while
 using the backbone-only ViTPose++-B implementation from
 `pretrain_vitpose_pkl_and_call`. The local multi-task checkpoint is loaded
-without constructing a neck, heatmap head or 2D keypoint estimator; training
-does not download model weights.
+without constructing its original neck or keypoint head; training does not
+download model weights. A small experiment-local Initial 2D Coordinate Head is
+applied after the 768-to-256 feature projection.
 
 The existing FreiHAND dataset still supplies square `[0, 1]` RGB crops. The
 backbone adapter resizes them to the checkpoint's canonical `256x192` input,
 applies its configured ImageNet normalization, and routes every sample to the
 WholeBody expert (`dataset_source=5`). The resulting `[B, 768, 16, 12]` map is
 projected to the unchanged Graphormer memory dimension.
+
+## Initial 2D references
+
+The projected `[B,256,16,12]` feature map passes through a 16-channel pointwise
+and depthwise-convolutional bottleneck, then adaptive pooling retains a compact
+`4x3` spatial grid. A two-layer MLP directly regresses 42 values, reshaped to
+21 `(x,y)` pairs and bounded by sigmoid in crop-normalized `[0,1]` coordinates.
+No per-joint heatmaps are constructed. These coordinates are explicitly
+converted to pixels of the dataset crop (normally `224x224`) before Stage 0
+Local CA; the `16x12` feature indices and ViTPose's internal `256x192` pixels
+are never used as crop pixels.
+
+The refinement flow is:
+
+- Stage 0: Initial 2D crop pixels -> Local CA -> Stage 0 3D prediction.
+- Stage 1: Stage 0 3D + camera-coordinate wrist -> `cam_k` projection -> Local CA.
+- Stage 2: unchanged Full CA; no local reference coordinates.
+
+The Initial 2D Head is directly supervised with Smooth L1 in normalized crop
+coordinates (`beta=0.05`, default weight `0.1`). Pixel and normalized EPE,
+PCK, sigmoid saturation, and the weighted auxiliary-loss ratio are logged. PCK
+uses a default radius of 5% of the longer crop side. Existing stage-wise 3D and
+projected-2D losses remain unchanged.
+
+Older checkpoints can initialize the new architecture through the non-strict,
+weights-only loader. It prints every missing/unexpected key; for the expected
+legacy case every missing tensor is under `initial_2d_head.*` and there are no
+unexpected tensors. Training then starts a fresh optimizer because the legacy
+optimizer parameter groups do not contain the new Head. Exact current
+checkpoints still resume full trainer state. Testing rejects legacy checkpoints
+because a randomly initialized coordinate head would make Stage 0 results
+invalid.
 
 ## Training regularization
 

@@ -20,6 +20,9 @@ from experiments_graphormer_freihand_light_fastvit.config_utils import (
 from experiments_graphormer_freihand_light_fastvit.lightning_module import (
     FreiHANDPoseLightningModule,
 )
+from experiments_graphormer_freihand_light_fastvit.checkpoint_utils import (
+    load_pose_checkpoint_weights,
+)
 
 
 def parse_args():
@@ -65,6 +68,7 @@ def main():
 
     print(f"测试集加载完成: {len(test_dataset)}")
 
+    initial_head_cfg = config["model"].get("initial_2d_head", {})
     system = FreiHANDPoseLightningModule(
         lr=config["training"]["learning_rate"],
         backbone_lr=config["training"].get(
@@ -76,8 +80,27 @@ def main():
         vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
         local_grid_size=config["model"].get("local_grid_size", 5),
         local_grid_radius=config["model"].get("local_grid_radius", 2.0),
+        initial_2d_loss_weight=config["training"].get("initial_2d_loss_weight", 0.1),
+        initial_2d_pck_threshold=config["training"].get(
+            "initial_2d_pck_threshold", 0.05
+        ),
+        initial_2d_bottleneck_channels=initial_head_cfg.get(
+            "bottleneck_channels", 16
+        ),
+        initial_2d_pooled_size=(
+            initial_head_cfg.get("pooled_height", 4),
+            initial_head_cfg.get("pooled_width", 3),
+        ),
+        initial_2d_hidden_dim=initial_head_cfg.get("hidden_dim", 32),
+        initial_2d_dropout=initial_head_cfg.get("dropout", 0.1),
         num_joints=21,
     )
+    load_report = load_pose_checkpoint_weights(system, ckpt_path)
+    if load_report["missing_keys"] or load_report["unexpected_keys"]:
+        raise RuntimeError(
+            "测试 checkpoint 必须包含完整的 Initial 2D Coordinate Head；"
+            "旧架构 checkpoint 只能用于重新训练初始化，不能直接测试。"
+        )
 
     trainer = pl.Trainer(
         accelerator=config["training"].get("accelerator", "auto"),
@@ -86,7 +109,7 @@ def main():
         log_every_n_steps=config["training"].get("log_every_n_steps", 20),
         default_root_dir=config["output"]["default_root_dir"],
     )
-    trainer.test(model=system, dataloaders=test_loader, ckpt_path=ckpt_path)
+    trainer.test(model=system, dataloaders=test_loader)
 
 
 if __name__ == "__main__":

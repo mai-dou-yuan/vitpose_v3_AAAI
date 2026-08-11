@@ -26,6 +26,8 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
     """
     root_joint_idx = 0
     joint_2d_loss_weight = 0.02
+    initial_2d_loss_weight = 0.1
+    initial_2d_pck_threshold = 0.05
     stage_supervision_weights = (0.1, 0.3, 1.0)
     hand_bones = (
         (0, 1), (1, 2), (2, 3), (3, 4),
@@ -79,6 +81,101 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
             beta=1.0,
         ).mean(dim=-1)
         return loss[valid].mean()
+
+    def _compute_initial_2d_metrics(
+        self, pred_normalized, gt_joints_2d, image_size, valid_mask=None
+    ):
+        """Compute direct-coordinate loss and diagnostics for the initial head."""
+        if pred_normalized.shape != gt_joints_2d.shape:
+            raise ValueError(
+                "Initial 2D prediction and target shapes must match, got "
+                f"{tuple(pred_normalized.shape)} and {tuple(gt_joints_2d.shape)}"
+            )
+        image_h, image_w = image_size
+        pixel_scale = pred_normalized.new_tensor(
+            (float(image_w) - 1.0, float(image_h) - 1.0)
+        ).clamp_min(1.0)
+        gt_joints_2d = gt_joints_2d.to(
+            device=pred_normalized.device, dtype=pred_normalized.dtype
+        )
+        gt_normalized = gt_joints_2d / pixel_scale
+        valid = (
+            torch.isfinite(pred_normalized).all(dim=-1)
+            & torch.isfinite(gt_normalized).all(dim=-1)
+            & (gt_normalized >= 0.0).all(dim=-1)
+            & (gt_normalized <= 1.0).all(dim=-1)
+        )
+        if valid_mask is not None:
+            valid = valid & valid_mask.to(device=valid.device, dtype=torch.bool)
+
+        if not torch.any(valid):
+            zero = pred_normalized.nan_to_num().sum() * 0.0
+            return {
+                "loss": zero,
+                "epe_px": zero.detach(),
+                "epe_normalized": zero.detach(),
+                "pck": zero.detach(),
+                "saturation_ratio": zero.detach(),
+            }
+
+        per_joint_loss = F.smooth_l1_loss(
+            pred_normalized,
+            gt_normalized,
+            reduction="none",
+            beta=0.05,
+        ).mean(dim=-1)
+        pred_pixels = pred_normalized * pixel_scale
+        epe_px = torch.linalg.vector_norm(pred_pixels - gt_joints_2d, dim=-1)
+        epe_normalized = torch.linalg.vector_norm(
+            pred_normalized - gt_normalized, dim=-1
+        )
+        valid_coordinates = valid.unsqueeze(-1).expand_as(pred_normalized)
+        saturated = (pred_normalized <= 0.01) | (pred_normalized >= 0.99)
+        threshold_pixels = self.initial_2d_pck_threshold * float(
+            max(image_h - 1, image_w - 1)
+        )
+        return {
+            "loss": per_joint_loss[valid].mean(),
+            "epe_px": epe_px[valid].mean().detach(),
+            "epe_normalized": epe_normalized[valid].mean().detach(),
+            "pck": (epe_px[valid] <= threshold_pixels).float().mean().detach(),
+            "saturation_ratio": saturated[valid_coordinates].float().mean().detach(),
+        }
+
+    def _log_initial_2d_metrics(self, prefix, metrics, batch_size):
+        self.log(f"{prefix}_initial_2d_loss", metrics["loss"], prog_bar=False)
+        self.log(
+            f"{prefix}_initial_2d_epe_px",
+            metrics["epe_px"],
+            on_step=False,
+            on_epoch=True,
+            prog_bar=False,
+            batch_size=batch_size,
+        )
+        self.log(
+            f"{prefix}_initial_2d_epe_normalized",
+            metrics["epe_normalized"],
+            on_step=False,
+            on_epoch=True,
+            prog_bar=False,
+            batch_size=batch_size,
+        )
+        self.log(
+            f"{prefix}_initial_2d_pck",
+            metrics["pck"],
+            on_step=False,
+            on_epoch=True,
+            prog_bar=False,
+            batch_size=batch_size,
+        )
+        self.log(
+            f"{prefix}_initial_2d_saturation_ratio",
+            metrics["saturation_ratio"],
+            on_step=False,
+            on_epoch=True,
+            prog_bar=False,
+            batch_size=batch_size,
+        )
 
     def _compute_mpjpe_3d(self, pred, gt, valid_mask=None):
         pred_rel = self._make_root_relative(pred)
@@ -227,16 +324,33 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
                 )
             )
         loss_2d_pose = (torch.stack(stage_2d_losses) * stage_weights).sum()
+        initial_2d_metrics = self._compute_initial_2d_metrics(
+            results["initial_pose2d_normalized"],
+            gt_pose_2d,
+            imgs.shape[-2:],
+            valid_mask,
+        )
 
         train_loss = (
             loss_3d_pose
             + self.joint_2d_loss_weight * loss_2d_pose
+            + self.initial_2d_loss_weight * initial_2d_metrics["loss"]
         )
 
         self.log("train_loss", train_loss, prog_bar=True)
         self.log("train_deep_3d_loss", loss_3d_pose, prog_bar=False)
         self.log("train_main_mpjpe_loss", main_mpjpe_loss, prog_bar=True)
         self.log("train_2d_aux_loss", loss_2d_pose, prog_bar=False)
+        self._log_initial_2d_metrics(
+            "train", initial_2d_metrics, batch_size=imgs.shape[0]
+        )
+        self.log(
+            "train_initial_2d_weighted_ratio",
+            self.initial_2d_loss_weight
+            * initial_2d_metrics["loss"].detach()
+            / loss_3d_pose.detach().clamp_min(1e-8),
+            prog_bar=False,
+        )
         self.log(
             "train_weighted_2d_ratio",
             self.joint_2d_loss_weight
@@ -310,12 +424,19 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
             for pred_mu in all_stage_preds
         ]
         val_loss_2d = (torch.stack(stage_2d_losses) * stage_weights).sum()
+        initial_2d_metrics = self._compute_initial_2d_metrics(
+            results["initial_pose2d_normalized"],
+            gt_pose_2d,
+            imgs.shape[-2:],
+            valid_mask,
+        )
 
         pred_mu = all_stage_preds[-1]
         val_mpjpe_3d = stage_3d_losses[-1]
         val_loss = (
             val_loss_3d
             + self.joint_2d_loss_weight * val_loss_2d
+            + self.initial_2d_loss_weight * initial_2d_metrics["loss"]
         )
         val_pa_mpjpe_3d = self._compute_pa_mpjpe_3d(pred_mu, gt_pose_relative)
 
@@ -323,6 +444,16 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         self.log("val_deep_3d_loss", val_loss_3d, prog_bar=False)
         self.log("val_main_mpjpe_loss", val_mpjpe_3d, prog_bar=True)
         self.log("val_2d_aux_loss", val_loss_2d, prog_bar=False)
+        self._log_initial_2d_metrics(
+            "val", initial_2d_metrics, batch_size=imgs.shape[0]
+        )
+        self.log(
+            "val_initial_2d_weighted_ratio",
+            self.initial_2d_loss_weight
+            * initial_2d_metrics["loss"].detach()
+            / val_loss_3d.detach().clamp_min(1e-8),
+            prog_bar=False,
+        )
         self.log(
             "val_weighted_2d_ratio",
             self.joint_2d_loss_weight
@@ -361,9 +492,16 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         test_loss_2d = self._compute_joint_2d_loss(
             pred_mu + gt_wrist, gt_pose_2d, cam_k, imgs.shape[-2:], valid_mask
         )
+        initial_2d_metrics = self._compute_initial_2d_metrics(
+            results["initial_pose2d_normalized"],
+            gt_pose_2d,
+            imgs.shape[-2:],
+            valid_mask,
+        )
         test_loss = (
             test_mpjpe_3d
             + self.joint_2d_loss_weight * test_loss_2d
+            + self.initial_2d_loss_weight * initial_2d_metrics["loss"]
         )
         test_pa_mpjpe_3d = self._compute_pa_mpjpe_3d(pred_mu, gt_pose_relative)
         test_root_rigid_mpjpe_3d = self._compute_root_rigid_mpjpe_3d(
@@ -373,6 +511,9 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         self.log("test_loss", test_loss, prog_bar=True)
         self.log("test_main_mpjpe_loss", test_mpjpe_3d, prog_bar=True)
         self.log("test_2d_aux_loss", test_loss_2d, prog_bar=False)
+        self._log_initial_2d_metrics(
+            "test", initial_2d_metrics, batch_size=imgs.shape[0]
+        )
         self.log("test_mpjpe_3d", test_mpjpe_3d, prog_bar=True)
         self.log("test_pa_mpjpe_3d", test_pa_mpjpe_3d, prog_bar=True)
         self.log("test_root_rigid_mpjpe_3d", test_root_rigid_mpjpe_3d, prog_bar=True)

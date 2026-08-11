@@ -27,6 +27,7 @@ def main():
     config_path = THIS_DIR / "configs" / "freihand_graphormer.yaml"
     config = normalize_config_paths(load_config(config_path))
     model_cfg = config["model"]
+    initial_head_cfg = model_cfg.get("initial_2d_head", {})
 
     model = FreiHANDPoseLightningModule(
         lr=config["training"]["learning_rate"],
@@ -35,6 +36,15 @@ def main():
         vitpose_dataset_source=model_cfg.get("vitpose_dataset_source", 5),
         local_grid_size=model_cfg.get("local_grid_size", 5),
         local_grid_radius=model_cfg.get("local_grid_radius", 2.0),
+        initial_2d_bottleneck_channels=initial_head_cfg.get(
+            "bottleneck_channels", 16
+        ),
+        initial_2d_pooled_size=(
+            initial_head_cfg.get("pooled_height", 4),
+            initial_head_cfg.get("pooled_width", 3),
+        ),
+        initial_2d_hidden_dim=initial_head_cfg.get("hidden_dim", 32),
+        initial_2d_dropout=initial_head_cfg.get("dropout", 0.1),
         num_joints=21,
         use_gradient_checkpointing=True,
     )
@@ -93,6 +103,12 @@ def main():
 
     assert captured["feature_shape"] == (1, 768, 16, 12)
     assert results["pose3d"].shape == (1, 21, 3)
+    assert results["initial_pose2d_normalized"].shape == (1, 21, 2)
+    assert "initial_heatmaps" not in results
+    assert bool((results["initial_pose2d_normalized"] >= 0.0).all())
+    assert bool((results["initial_pose2d_normalized"] <= 1.0).all())
+    assert torch.allclose(results["stage_reference_points"][0], results["initial_pose2d"])
+    assert results["stage_reference_points"][2] is None
     forbidden_modules = [
         name
         for name, _ in model.vitmodel.named_modules()
@@ -105,6 +121,11 @@ def main():
 
     params_with_grad = sum(param.grad is not None for param in backbone_params)
     assert params_with_grad > 0, "No ViTPose parameter received a gradient"
+    initial_head_params = list(model.initial_2d_head.parameters())
+    initial_head_param_count = sum(param.numel() for param in initial_head_params)
+    assert initial_head_param_count <= 12_000
+    assert all(param.grad is not None for param in initial_head_params)
+    assert all(torch.isfinite(param.grad).all() for param in initial_head_params)
 
     print(f"config={model_cfg['vitpose_config_path']}")
     print(f"checkpoint={model_cfg['vitpose_checkpoint_path']}")
@@ -117,6 +138,12 @@ def main():
     print(f"device={device}")
     print(f"feature_map_shape={captured['feature_shape']}")
     print(f"graphormer_output_shape={tuple(results['pose3d'].shape)}")
+    print(f"initial_2d_shape={tuple(results['initial_pose2d_normalized'].shape)}")
+    print(f"initial_2d_head_params={initial_head_param_count:,}")
+    print("initial_2d_head=direct_spatial_grid_regression")
+    print("stage0_reference=initial_2d_crop_pixels")
+    print("stage1_reference=stage0_3d_projection")
+    print("stage2_attention=full")
     print(f"vitpose_trainable_params={sum(p.numel() for p in backbone_params):,}")
     print(f"vitpose_tensors_with_grad={params_with_grad}/{len(backbone_params)}")
     print("vitpose_in_optimizer=True")

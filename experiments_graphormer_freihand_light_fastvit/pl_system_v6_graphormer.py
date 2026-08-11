@@ -114,6 +114,90 @@ def project_camera_joints_to_image(joints_3d, cam_k, image_size, eps=1e-6):
     )
     return torch.where(valid.expand_as(points_2d), points_2d, image_centre)
 
+
+def normalized_crop_to_pixel(points, image_size):
+    """Convert normalized crop xy coordinates to crop pixel coordinates.
+
+    ``points[..., 0]`` and ``points[..., 1]`` are normalized independently by
+    crop width and height.  This is intentionally separate from the ViTPose
+    internal 256x192 resize and its usually 16x12 feature grid.
+    """
+    if points.ndim < 2 or points.shape[-1] != 2:
+        raise ValueError(f"points must end in xy coordinates, got {tuple(points.shape)}")
+    image_h, image_w = image_size
+    if image_h <= 0 or image_w <= 0:
+        raise ValueError(f"Invalid image_size: {image_size}")
+    scale = points.new_tensor((float(image_w) - 1.0, float(image_h) - 1.0))
+    return points * scale
+
+
+class Initial2DCoordinateHead(nn.Module):
+    """Regress crop-normalized joint coordinates from a compact spatial grid.
+
+    The adaptive grid retains coarse image layout without constructing one
+    heatmap per joint.  Output coordinates are ordered as (x, y).
+    """
+
+    def __init__(self, in_channels=256, num_joints=21,
+                 bottleneck_channels=16, pooled_size=(4, 3), hidden_dim=32,
+                 dropout=0.1):
+        super().__init__()
+        if bottleneck_channels < 1:
+            raise ValueError("bottleneck_channels must be positive")
+        if bottleneck_channels % 4 != 0:
+            raise ValueError("bottleneck_channels must be divisible by 4")
+        if len(pooled_size) != 2 or any(int(size) < 1 for size in pooled_size):
+            raise ValueError("pooled_size must contain two positive integers")
+        if hidden_dim < 1:
+            raise ValueError("hidden_dim must be positive")
+        if not 0.0 <= dropout < 1.0:
+            raise ValueError("dropout must be in [0, 1)")
+
+        self.num_joints = int(num_joints)
+        self.pooled_size = tuple(int(size) for size in pooled_size)
+        self.spatial_encoder = nn.Sequential(
+            nn.Conv2d(
+                in_channels, bottleneck_channels, kernel_size=1, bias=False
+            ),
+            nn.GroupNorm(4, bottleneck_channels),
+            nn.SiLU(inplace=True),
+            nn.Conv2d(
+                bottleneck_channels,
+                bottleneck_channels,
+                kernel_size=3,
+                padding=1,
+                groups=bottleneck_channels,
+                bias=False,
+            ),
+            nn.GroupNorm(4, bottleneck_channels),
+            nn.SiLU(inplace=True),
+            nn.AdaptiveAvgPool2d(self.pooled_size),
+        )
+        flattened_dim = (
+            bottleneck_channels * self.pooled_size[0] * self.pooled_size[1]
+        )
+        self.coordinate_regressor = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(flattened_dim, hidden_dim),
+            nn.SiLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, self.num_joints * 2),
+        )
+        nn.init.normal_(
+            self.coordinate_regressor[-1].weight, mean=0.0, std=0.001
+        )
+        nn.init.zeros_(self.coordinate_regressor[-1].bias)
+
+    def forward(self, feature_map):
+        if feature_map.ndim != 4:
+            raise ValueError(
+                f"feature_map must be [B,C,H,W], got {tuple(feature_map.shape)}"
+            )
+        features = self.spatial_encoder(feature_map)
+        coordinates = self.coordinate_regressor(features)
+        coordinates = coordinates.view(feature_map.shape[0], self.num_joints, 2)
+        return coordinates.sigmoid()
+
 class PoseRefinementLayer(nn.Module):
     """
     Cross Attention Layer: 
@@ -521,13 +605,25 @@ class PoseLightningModule(pl.LightningModule):
                  num_joints=21, vitpose_config_path=None, vitpose_checkpoint_path=None,
                  vitpose_dataset_source=5, feature_dim=None, layers=[3, 6, -1],
                  upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True,
-                 local_grid_size=5, local_grid_radius=2.0): # 默认层数建议设为3
+                 local_grid_size=5, local_grid_radius=2.0,
+                 initial_2d_loss_weight=0.1,
+                 initial_2d_pck_threshold=0.05,
+                 initial_2d_bottleneck_channels=16,
+                 initial_2d_pooled_size=(4, 3),
+                 initial_2d_hidden_dim=32,
+                 initial_2d_dropout=0.1): # 默认层数建议设为3
         super().__init__()
         self.save_hyperparameters() 
+        if initial_2d_loss_weight < 0:
+            raise ValueError("initial_2d_loss_weight must be non-negative")
+        if initial_2d_pck_threshold <= 0:
+            raise ValueError("initial_2d_pck_threshold must be positive")
         self.upsample_dim = upsample_dim
         self.num_joints = num_joints
         self.num_refine_layers = num_refine_layers
         self.use_gradient_checkpointing = use_gradient_checkpointing
+        self.initial_2d_loss_weight = float(initial_2d_loss_weight)
+        self.initial_2d_pck_threshold = float(initial_2d_pck_threshold)
         
         # 1. Backbone
         self.vitmodel = ViTPosePlusBBackbone(
@@ -550,6 +646,17 @@ class PoseLightningModule(pl.LightningModule):
         # Project ViTPose++-B's final spatial feature map into decoder memory.
         self.backbone_projection = nn.Conv2d(
             actual_feature_dim, self.upsample_dim, kernel_size=1
+        )
+
+        # Preserve a compact 4x3 spatial grid and regress all crop-normalized
+        # joint coordinates directly; no per-joint heatmaps are constructed.
+        self.initial_2d_head = Initial2DCoordinateHead(
+            in_channels=self.upsample_dim,
+            num_joints=self.num_joints,
+            bottleneck_channels=initial_2d_bottleneck_channels,
+            pooled_size=initial_2d_pooled_size,
+            hidden_dim=initial_2d_hidden_dim,
+            dropout=initial_2d_dropout,
         )
         
         # 3. Positional Embedding for Feature Map (Memory)
@@ -678,11 +785,15 @@ class PoseLightningModule(pl.LightningModule):
         B = x.shape[0]
         image_size = x.shape[-2:]
 
-        if any(layer.attention_mode == "local" for layer in self.layers_ca):
+        needs_projected_3d_reference = any(
+            index > 0 and layer.attention_mode == "local"
+            for index, layer in enumerate(self.layers_ca)
+        )
+        if needs_projected_3d_reference:
             if cam_k is None or root_3d is None:
                 raise ValueError(
-                    "Local cross-attention requires cam_k [B,3,3] and root_3d "
-                    "[B,3] (camera-coordinate wrist)."
+                    "Local cross-attention after Stage 0 requires cam_k [B,3,3] "
+                    "and root_3d [B,3] (camera-coordinate wrist)."
                 )
             cam_k = cam_k.to(device=x.device, dtype=x.dtype)
             root_3d = root_3d.to(device=x.device, dtype=x.dtype)
@@ -699,6 +810,11 @@ class PoseLightningModule(pl.LightningModule):
             )
         global_feature_map = self.backbone_projection(feature_map)
 
+        initial_pose_2d_normalized = self.initial_2d_head(global_feature_map)
+        initial_pose_2d = normalized_crop_to_pixel(
+            initial_pose_2d_normalized, image_size
+        )
+
         # Memory Pos Embed
         pos_embed_map = self.pos_embed_layer(global_feature_map)
         
@@ -710,22 +826,23 @@ class PoseLightningModule(pl.LightningModule):
         all_stage_preds = []
         all_stage_logvars = []
         all_stage_gates = [] # 用于记录 gate 值，分析手背利用率
-
-        # The first local layer also needs a current pose. Reuse the shared
-        # regression head (no new checkpoint parameters) to obtain an initial
-        # root-relative estimate from the learned joint tokens.
-        initial_raw_pred = self.pose_3d_head_PR(curr_tokens)
-        current_pose = initial_raw_pred[..., :3]
-        current_pose = current_pose - current_pose[:, 0:1, :]
+        stage_reference_points = []
+        current_pose = None
         
         for i in range(self.num_refine_layers):
             layer_ca = self.layers_ca[i]
             reference_points = None
             if layer_ca.attention_mode == "local":
-                camera_pose = current_pose + root_3d
-                reference_points = project_camera_joints_to_image(
-                    camera_pose, cam_k, image_size
-                )
+                if i == 0:
+                    # Stage 0 consumes the new direct 2D estimate.  Local CA
+                    # always receives crop pixels, never feature-map indices.
+                    reference_points = initial_pose_2d
+                else:
+                    camera_pose = current_pose + root_3d
+                    reference_points = project_camera_joints_to_image(
+                        camera_pose, cam_k, image_size
+                    )
+            stage_reference_points.append(reference_points)
 
             if self.training and self.use_gradient_checkpointing:
                 curr_tokens = checkpoint(
@@ -776,6 +893,9 @@ class PoseLightningModule(pl.LightningModule):
         results["pose3d_logvar"] = pred_logvar_3d
         results["all_stage_pose3d"] = all_stage_preds 
         results["all_stage_logvars"] = all_stage_logvars
+        results["initial_pose2d_normalized"] = initial_pose_2d_normalized
+        results["initial_pose2d"] = initial_pose_2d
+        results["stage_reference_points"] = stage_reference_points
         
         return results
 

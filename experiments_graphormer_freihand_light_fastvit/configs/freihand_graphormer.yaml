@@ -38,6 +38,10 @@ training:
   learning_rate: 0.0001
   backbone_learning_rate: 0.00001
   backbone_freeze_epochs: 5
+  # Direct supervision for the crop-normalized Initial 2D Reference Head.
+  initial_2d_loss_weight: 0.1
+  # PCK radius as a fraction of the longer crop side (0.05 -> 11.15 px at 224).
+  initial_2d_pck_threshold: 0.05
   accelerator: "auto"
   devices: 1
   precision: 32
@@ -55,6 +59,13 @@ model:
   # Local CA samples a 5x5 neighbourhood spanning +/-2 feature-map cells.
   local_grid_size: 5
   local_grid_radius: 2.0
+  # Direct coordinate regression from a compact spatial grid; no heatmaps.
+  initial_2d_head:
+    bottleneck_channels: 16
+    pooled_height: 4
+    pooled_width: 3
+    hidden_dim: 32
+    dropout: 0.1
   ckpt_path: ""
 
 output:

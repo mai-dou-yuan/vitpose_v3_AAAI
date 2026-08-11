@@ -22,6 +22,10 @@ from experiments_graphormer_freihand_light_fastvit.config_utils import (
 from experiments_graphormer_freihand_light_fastvit.lightning_module import (
     FreiHANDPoseLightningModule,
 )
+from experiments_graphormer_freihand_light_fastvit.checkpoint_utils import (
+    is_legacy_initial_2d_checkpoint,
+    load_pose_checkpoint_weights,
+)
 
 
 def parse_args():
@@ -82,6 +86,7 @@ def main():
         f"验证集: {len(datasets['val'])}, 测试集: {len(datasets['test'])}"
     )
 
+    initial_head_cfg = config["model"].get("initial_2d_head", {})
     system = FreiHANDPoseLightningModule(
         lr=learning_rate,
         backbone_lr=config["training"].get("backbone_learning_rate", learning_rate),
@@ -91,6 +96,19 @@ def main():
         vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
         local_grid_size=config["model"].get("local_grid_size", 5),
         local_grid_radius=config["model"].get("local_grid_radius", 2.0),
+        initial_2d_loss_weight=config["training"].get("initial_2d_loss_weight", 0.1),
+        initial_2d_pck_threshold=config["training"].get(
+            "initial_2d_pck_threshold", 0.05
+        ),
+        initial_2d_bottleneck_channels=initial_head_cfg.get(
+            "bottleneck_channels", 16
+        ),
+        initial_2d_pooled_size=(
+            initial_head_cfg.get("pooled_height", 4),
+            initial_head_cfg.get("pooled_width", 3),
+        ),
+        initial_2d_hidden_dim=initial_head_cfg.get("hidden_dim", 32),
+        initial_2d_dropout=initial_head_cfg.get("dropout", 0.1),
         num_joints=21,
     )
 
@@ -125,8 +143,21 @@ def main():
     if resume_ckpt_path and not Path(resume_ckpt_path).exists():
         raise FileNotFoundError(f"checkpoint 不存在: {resume_ckpt_path}")
 
+    trainer_resume_ckpt_path = resume_ckpt_path
     if resume_ckpt_path:
-        print(f"从 checkpoint 恢复训练: {resume_ckpt_path}")
+        load_report = load_pose_checkpoint_weights(system, resume_ckpt_path)
+        if is_legacy_initial_2d_checkpoint(load_report):
+            trainer_resume_ckpt_path = None
+            print(
+                "检测到旧架构 checkpoint：已非严格加载兼容权重并报告 Initial 2D "
+                "Head missing keys；其优化器参数组不含新 Head，因此从新优化器开始训练。"
+            )
+        elif load_report["missing_keys"] or load_report["unexpected_keys"]:
+            raise RuntimeError(
+                "checkpoint 除 Initial 2D Head 外仍有不兼容键，拒绝恢复训练。"
+            )
+        else:
+            print(f"从 checkpoint 完整恢复训练: {resume_ckpt_path}")
     else:
         print("未提供 checkpoint，开始重新训练。")
 
@@ -134,7 +165,7 @@ def main():
         model=system,
         train_dataloaders=train_loader,
         val_dataloaders=val_loader,
-        ckpt_path=resume_ckpt_path,
+        ckpt_path=trainer_resume_ckpt_path,
     )
 
     if args.run_test:
