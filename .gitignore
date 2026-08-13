@@ -104,6 +104,7 @@ mlruns/
 /vis_outputs/
 /vis_result/
 /specific_images_results/
+*.csv
 
 # 图片、视频与其他二进制媒体
 *.png

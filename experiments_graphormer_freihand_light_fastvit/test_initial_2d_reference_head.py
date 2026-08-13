@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import torch
@@ -32,7 +33,7 @@ class DummyViTPoseBackbone(nn.Module):
         )
 
 
-def build_model(lightning_wrapper=False):
+def build_model(lightning_wrapper=False, **model_kwargs):
     model_class = FreiHANDPoseLightningModule if lightning_wrapper else graphormer.PoseLightningModule
     with mock.patch.object(
         graphormer, "ViTPosePlusBBackbone", DummyViTPoseBackbone
@@ -47,10 +48,35 @@ def build_model(lightning_wrapper=False):
             use_gradient_checkpointing=False,
             local_grid_size=3,
             local_grid_radius=1.0,
+            **model_kwargs,
         )
 
 
 class Initial2DCoordinateHeadTest(unittest.TestCase):
+    def test_lr_warmup_epochs_is_configurable_and_can_be_disabled(self):
+        warmup_model = build_model(lr_warmup_epochs=3)
+        warmup_model._trainer = SimpleNamespace(max_epochs=10)
+        warmup_config = warmup_model.configure_optimizers()
+        self.assertEqual(warmup_model.lr_warmup_epochs, 3)
+        self.assertIsInstance(
+            warmup_config["lr_scheduler"]["scheduler"],
+            torch.optim.lr_scheduler.SequentialLR,
+        )
+        self.assertAlmostEqual(
+            warmup_config["optimizer"].param_groups[0]["lr"], 1e-7
+        )
+
+        no_warmup_model = build_model(lr_warmup_epochs=0)
+        no_warmup_model._trainer = SimpleNamespace(max_epochs=10)
+        no_warmup_config = no_warmup_model.configure_optimizers()
+        self.assertIsInstance(
+            no_warmup_config["lr_scheduler"]["scheduler"],
+            torch.optim.lr_scheduler.CosineAnnealingLR,
+        )
+        self.assertAlmostEqual(
+            no_warmup_config["optimizer"].param_groups[0]["lr"], 1e-4
+        )
+
     def test_shape_range_and_backward(self):
         torch.manual_seed(0)
         head = graphormer.Initial2DCoordinateHead(
@@ -111,7 +137,11 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
 
         self.assertEqual(pose_head_call_count, 3)
         self.assertEqual(len(results["all_stage_pose3d"]), 3)
+        self.assertEqual(len(results["all_stage_vertices"]), 3)
+        self.assertEqual(len(results["all_stage_mesh_joints"]), 3)
         self.assertEqual(results["pose3d"].shape, (1, 21, 3))
+        self.assertEqual(results["pred_vertices"].shape, (1, 778, 3))
+        torch.testing.assert_close(results["pose3d"], results["pred_mesh_joints"])
         self.assertEqual(results["initial_pose2d_normalized"].shape, (1, 21, 2))
         self.assertNotIn("initial_heatmaps", results)
 
@@ -148,7 +178,7 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         self.assertTrue(all(gradient is not None for gradient in head_gradients))
         self.assertTrue(all(torch.isfinite(gradient).all() for gradient in head_gradients))
 
-    def test_initial_loss_epe_pck_and_log_names(self):
+    def test_initial_loss_pixel_epe_and_log_names(self):
         model = build_model(lightning_wrapper=True)
         gt_pixels = torch.tensor(
             [[[0.0, 0.0], [111.5, 111.5], [223.0, 223.0]]]
@@ -162,9 +192,7 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         )
         torch.testing.assert_close(metrics["loss"], torch.tensor(0.0))
         torch.testing.assert_close(metrics["epe_px"], torch.tensor(0.0))
-        torch.testing.assert_close(metrics["epe_normalized"], torch.tensor(0.0))
-        torch.testing.assert_close(metrics["pck"], torch.tensor(1.0))
-        torch.testing.assert_close(metrics["saturation_ratio"], torch.tensor(2.0 / 3.0))
+        self.assertEqual(set(metrics), {"loss", "epe_px"})
 
         model.log = mock.Mock()
         model._log_initial_2d_metrics("val", metrics, batch_size=1)
@@ -174,13 +202,10 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
             [
                 "val_initial_2d_loss",
                 "val_initial_2d_epe_px",
-                "val_initial_2d_epe_normalized",
-                "val_initial_2d_pck",
-                "val_initial_2d_saturation_ratio",
             ],
         )
 
-    def test_training_loss_includes_initial_2d_term_and_logs_metrics(self):
+    def test_training_loss_uses_2d_and_final_mesh_predictions_only(self):
         torch.manual_seed(2)
         model = build_model(lightning_wrapper=True)
         cam_k = torch.tensor(
@@ -191,10 +216,16 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         gt_pose_2d = model._project_3d_to_2d(gt_pose, cam_k)
         gt_relative = model._make_root_relative(gt_pose)
         stage_predictions = [gt_relative.clone().requires_grad_() for _ in range(3)]
+        gt_vertices = gt_pose[:, :1] + torch.randn(1, 778, 3) * 0.02
+        gt_vertices_relative = gt_vertices - gt_pose[:, :1]
+        pred_mesh_joints = (gt_relative + 0.01).requires_grad_()
+        pred_vertices = (gt_vertices_relative + 0.02).requires_grad_()
         gt_normalized = gt_pose_2d / 223.0
         initial_prediction = (gt_normalized + 0.02).clamp(0.0, 1.0).requires_grad_()
         results = {
-            "pose3d": stage_predictions[-1],
+            "pose3d": pred_mesh_joints,
+            "pred_mesh_joints": pred_mesh_joints,
+            "pred_vertices": pred_vertices,
             "all_stage_pose3d": stage_predictions,
             "initial_pose2d_normalized": initial_prediction,
         }
@@ -203,6 +234,7 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         batch = {
             "img": torch.rand(1, 3, 224, 224),
             "gt_pose": gt_pose,
+            "gt_vertices": gt_vertices,
             "gt_pose_2d": gt_pose_2d,
             "cam_k": cam_k,
             "origin_3d": gt_pose[:, 0],
@@ -215,9 +247,13 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
             torch.ones(1, 21, dtype=torch.bool),
         )
         loss = model.training_step(batch, batch_idx=0)
+        expected_joint_loss = F.l1_loss(pred_mesh_joints, gt_relative)
+        expected_vertex_loss = F.l1_loss(pred_vertices, gt_vertices_relative)
         torch.testing.assert_close(
             loss,
-            model.initial_2d_loss_weight * expected_metrics["loss"],
+            model.uv_loss_weight * expected_metrics["loss"]
+            + model.joints_loss_weight * expected_joint_loss
+            + model.vertices_loss_weight * expected_vertex_loss,
             atol=1e-6,
             rtol=1e-5,
         )
@@ -225,17 +261,28 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         self.assertTrue(
             {
                 "train_loss",
+                "train_loss_2d",
+                "train_loss_3d",
+                "train_loss_vert",
+                "train_total_loss",
                 "train_initial_2d_loss",
                 "train_initial_2d_epe_px",
+            }.issubset(logged_names)
+        )
+        self.assertTrue(
+            {
                 "train_initial_2d_epe_normalized",
                 "train_initial_2d_pck",
                 "train_initial_2d_saturation_ratio",
                 "train_initial_2d_weighted_ratio",
-            }.issubset(logged_names)
+            }.isdisjoint(logged_names)
         )
         loss.backward()
         self.assertIsNotNone(initial_prediction.grad)
         self.assertGreater(initial_prediction.grad.abs().sum().item(), 0.0)
+        self.assertIsNotNone(pred_mesh_joints.grad)
+        self.assertIsNotNone(pred_vertices.grad)
+        self.assertTrue(all(prediction.grad is None for prediction in stage_predictions))
 
     def test_legacy_checkpoint_reports_only_new_head_missing_keys(self):
         model = build_model(lightning_wrapper=True)

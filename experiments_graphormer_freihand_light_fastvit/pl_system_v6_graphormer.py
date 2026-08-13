@@ -20,6 +20,8 @@ from models.Pose3DRegressionHead import Pose3DRegressionHead
 from utils.project_3d_to_2d_batch_with_distortion import project_3d_to_2d_batch_with_distortion
 from models.LightweightBackFeatureExtractor import LightweightBackFeatureExtractor
 from torch.utils.checkpoint import checkpoint
+from mano_joints_package import MeshToJoints
+from mesh_regressor_package import MeshRegressor
 
 
 class ViTPosePlusBBackbone(nn.Module):
@@ -602,12 +604,15 @@ class HandGraphormerLayer(nn.Module):
 
 class PoseLightningModule(pl.LightningModule):
     def __init__(self, lr=1e-3, backbone_lr=None, backbone_freeze_epochs=0,
+                 lr_warmup_epochs=5,
                  num_joints=21, vitpose_config_path=None, vitpose_checkpoint_path=None,
                  vitpose_dataset_source=5, feature_dim=None, layers=[3, 6, -1],
                  upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True,
                  local_grid_size=5, local_grid_radius=2.0,
+                 # Retained only so pre-mesh checkpoint hyperparameters load.
                  initial_2d_loss_weight=0.1,
-                 initial_2d_pck_threshold=0.05,
+                 uv_loss_weight=1.0, joints_loss_weight=10.0,
+                 vertices_loss_weight=10.0,
                  initial_2d_bottleneck_channels=16,
                  initial_2d_pooled_size=(4, 3),
                  initial_2d_hidden_dim=32,
@@ -616,14 +621,24 @@ class PoseLightningModule(pl.LightningModule):
         self.save_hyperparameters() 
         if initial_2d_loss_weight < 0:
             raise ValueError("initial_2d_loss_weight must be non-negative")
-        if initial_2d_pck_threshold <= 0:
-            raise ValueError("initial_2d_pck_threshold must be positive")
+        loss_weights = {
+            "uv_loss_weight": uv_loss_weight,
+            "joints_loss_weight": joints_loss_weight,
+            "vertices_loss_weight": vertices_loss_weight,
+        }
+        for name, value in loss_weights.items():
+            if value < 0:
+                raise ValueError(f"{name} must be non-negative")
+        if num_joints != 21:
+            raise ValueError("MeshRegressor requires exactly 21 joint tokens")
         self.upsample_dim = upsample_dim
         self.num_joints = num_joints
         self.num_refine_layers = num_refine_layers
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.initial_2d_loss_weight = float(initial_2d_loss_weight)
-        self.initial_2d_pck_threshold = float(initial_2d_pck_threshold)
+        self.uv_loss_weight = float(uv_loss_weight)
+        self.joints_loss_weight = float(joints_loss_weight)
+        self.vertices_loss_weight = float(vertices_loss_weight)
         
         # 1. Backbone
         self.vitmodel = ViTPosePlusBBackbone(
@@ -633,6 +648,9 @@ class PoseLightningModule(pl.LightningModule):
         )
         self.backbone_lr = float(backbone_lr if backbone_lr is not None else lr)
         self.backbone_freeze_epochs = int(backbone_freeze_epochs)
+        self.lr_warmup_epochs = int(lr_warmup_epochs)
+        if self.lr_warmup_epochs < 0:
+            raise ValueError("lr_warmup_epochs must be non-negative")
         self._backbone_is_frozen = False
         if self.backbone_freeze_epochs > 0:
             self._set_backbone_trainable(False)
@@ -713,6 +731,17 @@ class PoseLightningModule(pl.LightningModule):
             out_channels=6, # 3 wrist-relative coordinates + 3 log-variances
             dropout=0.1,
         )
+
+        # The portable SimpleHand mesh head consumes [B, 21, 256].  Production
+        # uses 256-D decoder tokens; the projection also keeps small test
+        # configurations valid without changing the packaged implementation.
+        self.mesh_token_projection = (
+            nn.Identity()
+            if upsample_dim == 256
+            else nn.Linear(upsample_dim, 256)
+        )
+        self.mesh_regressor = MeshRegressor()
+        self.mesh_to_joints = MeshToJoints()
 
     def _set_backbone_trainable(self, trainable):
         for parameter in self.vitmodel.parameters():
@@ -825,6 +854,8 @@ class PoseLightningModule(pl.LightningModule):
         # 5. Transformer Loop: Self-Attn -> Cross-Attn -> Predict
         all_stage_preds = []
         all_stage_logvars = []
+        all_stage_vertices = []
+        all_stage_mesh_joints = []
         all_stage_gates = [] # 用于记录 gate 值，分析手背利用率
         stage_reference_points = []
         current_pose = None
@@ -873,6 +904,22 @@ class PoseLightningModule(pl.LightningModule):
                     image_size=image_size,
                 )
 
+            mesh_tokens = self.mesh_token_projection(curr_tokens)
+            if self.training and self.use_gradient_checkpointing:
+                raw_vertices = checkpoint(
+                    self.mesh_regressor,
+                    mesh_tokens,
+                    use_reentrant=False,
+                )
+            else:
+                raw_vertices = self.mesh_regressor(mesh_tokens)
+            raw_mesh_joints = self.mesh_to_joints(raw_vertices)
+            mesh_wrist = raw_mesh_joints[:, 0:1, :]
+            stage_vertices = raw_vertices - mesh_wrist
+            stage_mesh_joints = raw_mesh_joints - mesh_wrist
+            all_stage_vertices.append(stage_vertices)
+            all_stage_mesh_joints.append(stage_mesh_joints)
+
             raw_pred = self.pose_3d_head_PR(curr_tokens)
             stage_pred_mu = raw_pred[..., :3]
             # FreiHAND uses joint 0 as wrist; the model predicts a full root-relative set.
@@ -885,14 +932,24 @@ class PoseLightningModule(pl.LightningModule):
                 
 
         # 取最后一个 Stage 作为最终结果
-        pred_pose_3d = all_stage_preds[-1]
+        reference_pose_3d = all_stage_preds[-1]
         pred_logvar_3d = all_stage_logvars[-1]
+        pred_vertices = all_stage_vertices[-1]
+        pred_mesh_joints = all_stage_mesh_joints[-1]
         
         
-        results["pose3d"] = pred_pose_3d 
+        # Public predictions come from the supervised mesh branch.  The legacy
+        # token-coordinate branch is retained only to generate later-stage
+        # local-attention reference points.
+        results["pose3d"] = pred_mesh_joints
+        results["pred_mesh_joints"] = pred_mesh_joints
+        results["pred_vertices"] = pred_vertices
+        results["reference_pose3d"] = reference_pose_3d
         results["pose3d_logvar"] = pred_logvar_3d
         results["all_stage_pose3d"] = all_stage_preds 
         results["all_stage_logvars"] = all_stage_logvars
+        results["all_stage_vertices"] = all_stage_vertices
+        results["all_stage_mesh_joints"] = all_stage_mesh_joints
         results["initial_pose2d_normalized"] = initial_pose_2d_normalized
         results["initial_pose2d"] = initial_pose_2d
         results["stage_reference_points"] = stage_reference_points
@@ -1105,17 +1162,24 @@ class PoseLightningModule(pl.LightningModule):
         )
         
         max_epochs = self.trainer.max_epochs if self.trainer.max_epochs else 100
-        warmup_epochs = 5
-        
-        scheduler_warmup = torch.optim.lr_scheduler.LinearLR(
-            optimizer, start_factor=0.001, end_factor=1.0, total_iters=warmup_epochs
-        )
+        warmup_epochs = self.lr_warmup_epochs
         scheduler_cosine = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimizer, T_max=max(1, max_epochs - warmup_epochs), eta_min=1e-6
         )
-        scheduler = torch.optim.lr_scheduler.SequentialLR(
-            optimizer, schedulers=[scheduler_warmup, scheduler_cosine], milestones=[warmup_epochs]
-        )
+        if warmup_epochs > 0:
+            scheduler_warmup = torch.optim.lr_scheduler.LinearLR(
+                optimizer,
+                start_factor=0.001,
+                end_factor=1.0,
+                total_iters=warmup_epochs,
+            )
+            scheduler = torch.optim.lr_scheduler.SequentialLR(
+                optimizer,
+                schedulers=[scheduler_warmup, scheduler_cosine],
+                milestones=[warmup_epochs],
+            )
+        else:
+            scheduler = scheduler_cosine
         
         return {
             "optimizer": optimizer,

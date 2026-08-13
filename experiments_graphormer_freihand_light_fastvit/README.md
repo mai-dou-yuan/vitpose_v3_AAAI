@@ -30,17 +30,24 @@ The refinement flow is:
 - Stage 1: Stage 0 3D + camera-coordinate wrist -> `cam_k` projection -> Local CA.
 - Stage 2: unchanged Full CA; no local reference coordinates.
 
-The Initial 2D Head is directly supervised with Smooth L1 in normalized crop
-coordinates (`beta=0.05`, default weight `0.1`). Pixel and normalized EPE,
-PCK, sigmoid saturation, and the weighted auxiliary-loss ratio are logged. PCK
-uses a default radius of 5% of the longer crop side. Existing stage-wise 3D and
-projected-2D losses remain unchanged.
+After every refinement stage, the latest joint tokens pass through the shared
+SimpleHand mesh regressor to produce 778 MANO vertices. A registered MANO joint
+regressor plus fingertip lookup converts those vertices to 21 joints. Predictions
+and FreiHAND mesh/joint targets are wrist-relative and retain FreiHAND's meter
+units and joint order. The old token-coordinate 3D head remains in the forward
+path only for later local-attention references; it has no direct coordinate loss.
+
+Only the final stage is supervised. All three terms use L1 loss:
+`1.0 * loss_2d + 10.0 * loss_3d + 10.0 * loss_vert`. The 2D term directly
+supervises the normalized Initial 2D Head and therefore guides Stage 0 sampling;
+the 3D terms supervise mesh-derived joints and mesh vertices. Training,
+validation and test log every component and the weighted total separately.
 
 Older checkpoints can initialize the new architecture through the non-strict,
 weights-only loader. It prints every missing/unexpected key; for the expected
-legacy case every missing tensor is under `initial_2d_head.*` and there are no
-unexpected tensors. Training then starts a fresh optimizer because the legacy
-optimizer parameter groups do not contain the new Head. Exact current
+legacy case every missing tensor belongs to the new 2D/mesh heads and there are
+no unexpected tensors. Training then starts a fresh optimizer because the legacy
+optimizer parameter groups do not contain the new heads. Exact current
 checkpoints still resume full trainer state. Testing rejects legacy checkpoints
 because a randomly initialized coordinate head would make Stage 0 results
 invalid.
@@ -49,16 +56,18 @@ invalid.
 
 The default FreiHAND config enables train-only augmentation:
 
-- center/scale crop jitter and camera-Z rotation with synchronized 2D, 3D and
-  camera-intrinsic updates;
+- center/scale crop jitter and camera-Z rotation with synchronized 2D joints,
+  3D joints, mesh vertices and camera-intrinsic updates;
 - moderate color jitter and one randomly selected blur/noise/JPEG degradation;
 - one light, hand-centered occlusion rectangle;
 - grouped background sampling: one of FreiHAND's four image variants is drawn
   for each of the 32,560 distinct poses on every epoch.
 
 Validation and test images keep the original deterministic preprocessing. The
-The ViTPose backbone is frozen for the configured warm-up epochs and then
-fine-tuned with a lower learning rate than the pose decoder. Validation/test
+learning-rate warm-up length is configured by `training.lr_warmup_epochs`
+(`0` disables it). Independently, ViTPose is frozen for
+`training.backbone_freeze_epochs` and then fine-tuned with a lower learning
+rate than the pose decoder. Validation/test
 logs also include scale-aligned MPJPE, axis MAE, bone length error and
 predicted/ground-truth scale ratio for diagnosing metric-scale errors.
 

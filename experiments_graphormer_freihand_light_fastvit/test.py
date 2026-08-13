@@ -75,15 +75,15 @@ def main():
             "backbone_learning_rate", config["training"]["learning_rate"]
         ),
         backbone_freeze_epochs=config["training"].get("backbone_freeze_epochs", 0),
+        lr_warmup_epochs=config["training"].get("lr_warmup_epochs", 5),
         vitpose_config_path=config["model"]["vitpose_config_path"],
         vitpose_checkpoint_path=config["model"]["vitpose_checkpoint_path"],
         vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
         local_grid_size=config["model"].get("local_grid_size", 5),
         local_grid_radius=config["model"].get("local_grid_radius", 2.0),
-        initial_2d_loss_weight=config["training"].get("initial_2d_loss_weight", 0.1),
-        initial_2d_pck_threshold=config["training"].get(
-            "initial_2d_pck_threshold", 0.05
-        ),
+        uv_loss_weight=config["training"].get("uv_loss_weight", 1.0),
+        joints_loss_weight=config["training"].get("joints_loss_weight", 10.0),
+        vertices_loss_weight=config["training"].get("vertices_loss_weight", 10.0),
         initial_2d_bottleneck_channels=initial_head_cfg.get(
             "bottleneck_channels", 16
         ),
@@ -98,7 +98,7 @@ def main():
     load_report = load_pose_checkpoint_weights(system, ckpt_path)
     if load_report["missing_keys"] or load_report["unexpected_keys"]:
         raise RuntimeError(
-            "测试 checkpoint 必须包含完整的 Initial 2D Coordinate Head；"
+            "测试 checkpoint 必须包含完整的 Initial 2D 和 mesh heads；"
             "旧架构 checkpoint 只能用于重新训练初始化，不能直接测试。"
         )
 

@@ -168,13 +168,16 @@ class FreiHANDExperimentDataset(Dataset):
             ann = json.load(f)
 
         pose_gt_3d = np.asarray(ann["xyz"], dtype=np.float32).reshape(21, 3)
+        vertices_gt_3d = np.asarray(
+            ann["vertices"], dtype=np.float32
+        ).reshape(778, 3)
         cam_k = np.asarray(ann["K"], dtype=np.float32).reshape(3, 3)
 
         gt_pose_2d = None
         if "uv" in ann and ann["uv"] is not None:
             gt_pose_2d = np.asarray(ann["uv"], dtype=np.float32).reshape(21, 2)
 
-        return pose_gt_3d, cam_k, gt_pose_2d
+        return pose_gt_3d, vertices_gt_3d, cam_k, gt_pose_2d
 
     def _project_3d_to_pixel(self, joints_3d, cam_k):
         return Unrealego3DPoseDataset._project_3d_to_pixel(self, joints_3d, cam_k, dist_coeffs=None)
@@ -283,7 +286,14 @@ class FreiHANDExperimentDataset(Dataset):
         return affine, crop_x1, crop_y1, resize_scale
 
     def _apply_training_geometry(
-        self, img, pose_gt_3d, cam_k_original, gt_pose_2d, center, crop_side
+        self,
+        img,
+        pose_gt_3d,
+        vertices_gt_3d,
+        cam_k_original,
+        gt_pose_2d,
+        center,
+        crop_side,
     ):
         center, crop_side = self._sample_augmented_crop(center, crop_side)
         crop_affine, crop_x1, crop_y1, resize_scale = self._crop_affine(center, crop_side)
@@ -309,6 +319,7 @@ class FreiHANDExperimentDataset(Dataset):
             dtype=np.float32,
         )
         pose_gt_3d = (pose_gt_3d @ rotation_3d.T).astype(np.float32)
+        vertices_gt_3d = (vertices_gt_3d @ rotation_3d.T).astype(np.float32)
 
         rotation_h = cam_k_new @ rotation_3d @ np.linalg.inv(cam_k_new)
         image_h = rotation_h @ crop_h
@@ -330,6 +341,7 @@ class FreiHANDExperimentDataset(Dataset):
         return (
             img,
             pose_gt_3d,
+            vertices_gt_3d,
             cam_k_new.astype(np.float32),
             gt_pose_2d.astype(np.float32),
             center,
@@ -499,7 +511,12 @@ class FreiHANDExperimentDataset(Dataset):
         if img is None:
             raise FileNotFoundError(f"Failed to read image: {img_path}")
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-        pose_gt_3d, cam_k_original, gt_pose_2d = self._load_annotation(ann_path)
+        (
+            pose_gt_3d,
+            vertices_gt_3d,
+            cam_k_original,
+            gt_pose_2d,
+        ) = self._load_annotation(ann_path)
 
         projected_2d = self._project_3d_to_pixel(pose_gt_3d, cam_k_original)
         bbox = self._bbox_from_projected_joints(pose_gt_3d, projected_2d, img.shape)
@@ -508,6 +525,7 @@ class FreiHANDExperimentDataset(Dataset):
             (
                 img,
                 pose_gt_3d,
+                vertices_gt_3d,
                 cam_k_new,
                 gt_pose_2d,
                 center,
@@ -519,6 +537,7 @@ class FreiHANDExperimentDataset(Dataset):
             ) = self._apply_training_geometry(
                 img,
                 pose_gt_3d,
+                vertices_gt_3d,
                 cam_k_original,
                 gt_pose_2d,
                 center,
@@ -546,6 +565,7 @@ class FreiHANDExperimentDataset(Dataset):
         return {
             "img": img_tensor,
             "gt_pose": torch.from_numpy(pose_gt_3d).float(),
+            "gt_vertices": torch.from_numpy(vertices_gt_3d).float(),
             "origin_3d": torch.from_numpy(hand_central_3d).float(),
             "cam_k": torch.from_numpy(cam_k_new).float(),
             "dataset_idx": sample["img_relative_path"],
@@ -597,7 +617,12 @@ def _load_visualization_views(dataset, dataset_index):
     if image_bgr is None:
         raise FileNotFoundError(f"Failed to read image: {img_path}")
     image = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    pose_gt_3d, cam_k_original, gt_pose_2d = dataset._load_annotation(ann_path)
+    (
+        pose_gt_3d,
+        vertices_gt_3d,
+        cam_k_original,
+        gt_pose_2d,
+    ) = dataset._load_annotation(ann_path)
     projected_2d = dataset._project_3d_to_pixel(pose_gt_3d, cam_k_original)
     bbox = dataset._bbox_from_projected_joints(pose_gt_3d, projected_2d, image.shape)
     center, crop_side, crop_x1, crop_y1 = dataset._crop_params_from_bbox(bbox, image.shape)
@@ -618,6 +643,7 @@ def _load_visualization_views(dataset, dataset_index):
         geometry_image,
         _,
         _,
+        _,
         geometry_keypoints,
         _,
         _,
@@ -626,7 +652,13 @@ def _load_visualization_views(dataset, dataset_index):
         _,
         angle,
     ) = dataset._apply_training_geometry(
-        image.copy(), pose_gt_3d, cam_k_original, gt_pose_2d, center, crop_side
+        image.copy(),
+        pose_gt_3d,
+        vertices_gt_3d,
+        cam_k_original,
+        gt_pose_2d,
+        center,
+        crop_side,
     )
     full_image = dataset._apply_training_appearance(geometry_image.copy(), geometry_keypoints)
     return sample["img_relative_path"], [

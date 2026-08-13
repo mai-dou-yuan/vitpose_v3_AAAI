@@ -29,25 +29,29 @@ data:
     occlusion_area_range: [0.02, 0.10]
 
 training:
-  batch_size: 32
-  max_epochs: 200
+  batch_size: 64
+  max_epochs: 260
   num_workers: 8
   # Disabled for compatibility with the current PyTorch 2.0.1 + RTX 4090 D setup.
   # Re-enable after upgrading PyTorch/CUDA and confirming DataLoader stability.
   pin_memory: false
   learning_rate: 0.0001
   backbone_learning_rate: 0.00001
+  # Linearly ramp all optimizer parameter groups from 0.1% to their base LR.
+  # Set to 0 to disable LR warm-up.
+  lr_warmup_epochs: 5
+  # Independently keep the ViTPose backbone frozen for these initial epochs.
   backbone_freeze_epochs: 5
-  # Direct supervision for the crop-normalized Initial 2D Reference Head.
-  initial_2d_loss_weight: 0.1
-  # PCK radius as a fraction of the longer crop side (0.05 -> 11.15 px at 224).
-  initial_2d_pck_threshold: 0.05
+  # SimpleHand-style final-stage supervision weights.
+  uv_loss_weight: 1.0
+  joints_loss_weight: 10.0
+  vertices_loss_weight: 10.0
   accelerator: "auto"
   devices: 1
   precision: 32
   gradient_clip_val: 1.0
   log_every_n_steps: 100
-  early_stop_patience: 50
+  early_stop_patience: 80
 
 model:
   backbone: "vitpose_plus_base"

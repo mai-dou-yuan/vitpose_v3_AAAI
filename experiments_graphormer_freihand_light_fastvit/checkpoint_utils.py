@@ -6,6 +6,12 @@ import torch
 
 
 INITIAL_2D_HEAD_PREFIX = "initial_2d_head."
+MESH_HEAD_PREFIXES = (
+    "mesh_token_projection.",
+    "mesh_regressor.",
+    "mesh_to_joints.",
+)
+NEW_ARCHITECTURE_PREFIXES = (INITIAL_2D_HEAD_PREFIX, *MESH_HEAD_PREFIXES)
 
 
 def load_pose_checkpoint_weights(model, checkpoint_path):
@@ -31,11 +37,20 @@ def load_pose_checkpoint_weights(model, checkpoint_path):
     initial_head_missing_keys = [
         key for key in missing_keys if key.startswith(INITIAL_2D_HEAD_PREFIX)
     ]
+    architecture_missing_keys = [
+        key
+        for key in missing_keys
+        if key.startswith(NEW_ARCHITECTURE_PREFIXES)
+    ]
     print(f"[checkpoint] weights-only non-strict load: {checkpoint_path}")
     print(f"[checkpoint] missing keys ({len(missing_keys)}): {missing_keys or 'none'}")
     print(
         "[checkpoint] Initial 2D Head missing keys "
         f"({len(initial_head_missing_keys)}): {initial_head_missing_keys or 'none'}"
+    )
+    print(
+        "[checkpoint] new architecture missing keys "
+        f"({len(architecture_missing_keys)}): {architecture_missing_keys or 'none'}"
     )
     print(
         f"[checkpoint] unexpected keys ({len(unexpected_keys)}): "
@@ -45,14 +60,18 @@ def load_pose_checkpoint_weights(model, checkpoint_path):
         "missing_keys": missing_keys,
         "unexpected_keys": unexpected_keys,
         "initial_2d_head_missing_keys": initial_head_missing_keys,
+        "architecture_missing_keys": architecture_missing_keys,
     }
 
 
 def is_legacy_initial_2d_checkpoint(load_report):
-    """Return whether only the newly added head is absent from a checkpoint."""
+    """Return whether only newly introduced prediction heads are absent."""
     missing_keys = load_report["missing_keys"]
+    architecture_missing_keys = load_report.get(
+        "architecture_missing_keys", load_report["initial_2d_head_missing_keys"]
+    )
     return (
         bool(missing_keys)
         and not load_report["unexpected_keys"]
-        and len(missing_keys) == len(load_report["initial_2d_head_missing_keys"])
+        and len(missing_keys) == len(architecture_missing_keys)
     )
