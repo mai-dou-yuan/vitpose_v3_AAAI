@@ -220,6 +220,10 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         gt_vertices_relative = gt_vertices - gt_pose[:, :1]
         pred_mesh_joints = (gt_relative + 0.01).requires_grad_()
         pred_vertices = (gt_vertices_relative + 0.02).requires_grad_()
+        stage_mesh_joints = [
+            (gt_relative + offset).requires_grad_()
+            for offset in (0.03, 0.02, 0.01)
+        ]
         gt_normalized = gt_pose_2d / 223.0
         initial_prediction = (gt_normalized + 0.02).clamp(0.0, 1.0).requires_grad_()
         results = {
@@ -227,6 +231,7 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
             "pred_mesh_joints": pred_mesh_joints,
             "pred_vertices": pred_vertices,
             "all_stage_pose3d": stage_predictions,
+            "all_stage_mesh_joints": stage_mesh_joints,
             "initial_pose2d_normalized": initial_prediction,
         }
         model.forward = mock.Mock(return_value=results)
@@ -267,6 +272,10 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
                 "train_total_loss",
                 "train_initial_2d_loss",
                 "train_initial_2d_epe_px",
+                "train_mpvpe_epoch",
+                "train_pa_mpvpe_epoch",
+                "train_stage_0_mpjpe_3d_epoch",
+                "train_stage_2_pa_mpjpe_3d_epoch",
             }.issubset(logged_names)
         )
         self.assertTrue(
@@ -283,6 +292,25 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         self.assertIsNotNone(pred_mesh_joints.grad)
         self.assertIsNotNone(pred_vertices.grad)
         self.assertTrue(all(prediction.grad is None for prediction in stage_predictions))
+
+    def test_vertex_metrics_use_euclidean_error_and_similarity_alignment(self):
+        model = build_model(lightning_wrapper=True)
+        torch.manual_seed(3)
+        gt_vertices = torch.randn(2, 778, 3) * 0.02
+        translation = torch.tensor([0.01, -0.02, 0.03])
+        translated_vertices = gt_vertices + translation
+
+        expected_mpvpe = torch.linalg.vector_norm(translation)
+        torch.testing.assert_close(
+            model._compute_mpvpe(translated_vertices, gt_vertices),
+            expected_mpvpe,
+        )
+        torch.testing.assert_close(
+            model._compute_pa_mpvpe(translated_vertices, gt_vertices),
+            torch.tensor(0.0),
+            atol=1e-6,
+            rtol=0.0,
+        )
 
     def test_legacy_checkpoint_reports_only_new_head_missing_keys(self):
         model = build_model(lightning_wrapper=True)

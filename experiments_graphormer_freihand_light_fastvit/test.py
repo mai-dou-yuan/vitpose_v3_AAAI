@@ -20,6 +20,9 @@ from experiments_graphormer_freihand_light_fastvit.config_utils import (
 from experiments_graphormer_freihand_light_fastvit.lightning_module import (
     FreiHANDPoseLightningModule,
 )
+from experiments_graphormer_freihand_light_fastvit.logging_utils import (
+    build_csv_loggers,
+)
 from experiments_graphormer_freihand_light_fastvit.checkpoint_utils import (
     load_pose_checkpoint_weights,
 )
@@ -102,12 +105,17 @@ def main():
             "旧架构 checkpoint 只能用于重新训练初始化，不能直接测试。"
         )
 
+    loggers = build_csv_loggers(config["output"]["default_root_dir"])
+    print(f"详细指标日志: {loggers[0].log_dir}/metrics.csv")
+    print(f"精简指标日志: {loggers[1].log_dir}/metrics.csv")
+
     trainer = pl.Trainer(
         accelerator=config["training"].get("accelerator", "auto"),
         devices=config["training"].get("devices", 1),
         precision=config["training"].get("precision", 32),
         log_every_n_steps=config["training"].get("log_every_n_steps", 20),
         default_root_dir=config["output"]["default_root_dir"],
+        logger=loggers,
     )
     trainer.test(model=system, dataloaders=test_loader)
 

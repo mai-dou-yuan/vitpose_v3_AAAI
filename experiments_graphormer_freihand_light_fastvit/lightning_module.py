@@ -128,6 +128,16 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         gt_rel = self._make_root_relative(gt)
         return super()._compute_root_rigid_mpjpe_3d(pred_rel, gt_rel)
 
+    def _compute_mpvpe(self, pred_vertices, gt_vertices, valid_mask=None):
+        """Mean per-vertex Euclidean error in the supervised coordinate frame."""
+        return super()._compute_mpjpe_3d(
+            pred_vertices, gt_vertices, valid_mask=valid_mask
+        )
+
+    def _compute_pa_mpvpe(self, pred_vertices, gt_vertices):
+        """MPVPE after a per-sample similarity Procrustes alignment."""
+        return super()._compute_pa_mpjpe_3d(pred_vertices, gt_vertices)
+
     def _compute_scale_diagnostics(self, pred, gt, valid_mask=None, eps=1e-8):
         pred_rel = self._make_root_relative(pred)
         gt_rel = self._make_root_relative(gt)
@@ -252,7 +262,9 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
             "total_loss": total_loss,
             "initial_2d_metrics": loss_2d,
             "gt_pose_relative": gt_pose_relative,
+            "gt_vertices_relative": gt_vertices_relative,
             "joint_valid": joint_valid,
+            "vertex_valid": vertex_valid,
         }
 
     def _log_mesh_losses(self, prefix, losses, batch_size):
@@ -264,40 +276,97 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
             prefix, losses["initial_2d_metrics"], batch_size=batch_size
         )
 
+    def _compute_prediction_metrics(self, results, losses):
+        metrics = {
+            "mpjpe_3d": super()._compute_mpjpe_3d(
+                results["pred_mesh_joints"],
+                losses["gt_pose_relative"],
+                losses["joint_valid"],
+            ),
+            "pa_mpjpe_3d": self._compute_pa_mpjpe_3d(
+                results["pred_mesh_joints"], losses["gt_pose_relative"]
+            ),
+            "mpvpe": self._compute_mpvpe(
+                results["pred_vertices"],
+                losses["gt_vertices_relative"],
+                losses["vertex_valid"],
+            ),
+            "pa_mpvpe": self._compute_pa_mpvpe(
+                results["pred_vertices"], losses["gt_vertices_relative"]
+            ),
+        }
+        stage_mesh_joints = results.get("all_stage_mesh_joints", ())
+        metrics["stage_metrics"] = [
+            {
+                "mpjpe_3d": super(
+                    FreiHANDPoseLightningModule, self
+                )._compute_mpjpe_3d(
+                    stage_joints, losses["gt_pose_relative"], losses["joint_valid"]
+                ),
+                "pa_mpjpe_3d": self._compute_pa_mpjpe_3d(
+                    stage_joints, losses["gt_pose_relative"]
+                ),
+            }
+            for stage_joints in stage_mesh_joints
+        ]
+        return metrics
+
+    def _log_prediction_metrics(self, prefix, metrics, batch_size):
+        is_train = prefix == "train"
+        for name in ("mpjpe_3d", "pa_mpjpe_3d", "mpvpe", "pa_mpvpe"):
+            if is_train:
+                # Keep the existing per-step joint metrics in the detailed log.
+                if name in ("mpjpe_3d", "pa_mpjpe_3d"):
+                    self.log(
+                        f"train_{name}",
+                        metrics[name],
+                        on_step=True,
+                        on_epoch=False,
+                        prog_bar=name == "mpjpe_3d",
+                        batch_size=batch_size,
+                    )
+                self.log(
+                    f"train_{name}_epoch",
+                    metrics[name],
+                    on_step=False,
+                    on_epoch=True,
+                    prog_bar=False,
+                    batch_size=batch_size,
+                )
+            else:
+                self.log(
+                    f"{prefix}_{name}",
+                    metrics[name],
+                    on_step=False,
+                    on_epoch=True,
+                    prog_bar=name in ("mpjpe_3d", "mpvpe"),
+                    batch_size=batch_size,
+                )
+
+        for stage_idx, stage_metrics in enumerate(metrics["stage_metrics"]):
+            for name, value in stage_metrics.items():
+                suffix = "_epoch" if is_train else ""
+                self.log(
+                    f"{prefix}_stage_{stage_idx}_{name}{suffix}",
+                    value,
+                    on_step=False,
+                    on_epoch=True,
+                    prog_bar=False,
+                    batch_size=batch_size,
+                )
+
     def training_step(self, batch, batch_idx):
         imgs = batch["img"]
         results = self(
             imgs, imgs, cam_k=batch["cam_k"], root_3d=batch["origin_3d"]
         )
         losses = self._compute_mesh_losses(batch, results, imgs.shape[-2:])
-        train_mpjpe_3d = super()._compute_mpjpe_3d(
-            results["pred_mesh_joints"],
-            losses["gt_pose_relative"],
-            losses["joint_valid"],
-        )
         self.log("train_loss", losses["total_loss"], prog_bar=True)
         self._log_mesh_losses("train", losses, batch_size=imgs.shape[0])
-        self.log("train_mpjpe_3d", train_mpjpe_3d, prog_bar=True)
-        self.log(
-            "train_mpjpe_3d_epoch",
-            train_mpjpe_3d,
-            on_step=False,
-            on_epoch=True,
-            prog_bar=False,
-            batch_size=imgs.shape[0],
-        )
         with torch.no_grad():
-            pa_mpjpe_3d = self._compute_pa_mpjpe_3d(
-                results["pred_mesh_joints"], losses["gt_pose_relative"]
-            )
-            self.log("train_pa_mpjpe_3d", pa_mpjpe_3d, prog_bar=False)
-            self.log(
-                "train_pa_mpjpe_3d_epoch",
-                pa_mpjpe_3d,
-                on_step=False,
-                on_epoch=True,
-                prog_bar=False,
-                batch_size=imgs.shape[0],
+            prediction_metrics = self._compute_prediction_metrics(results, losses)
+            self._log_prediction_metrics(
+                "train", prediction_metrics, batch_size=imgs.shape[0]
             )
         return losses["total_loss"]
 
@@ -308,19 +377,13 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         )
         losses = self._compute_mesh_losses(batch, results, imgs.shape[-2:])
         pred_mesh_joints = results["pred_mesh_joints"]
-        val_mpjpe_3d = super()._compute_mpjpe_3d(
-            pred_mesh_joints,
-            losses["gt_pose_relative"],
-            losses["joint_valid"],
-        )
-        val_pa_mpjpe_3d = self._compute_pa_mpjpe_3d(
-            pred_mesh_joints, losses["gt_pose_relative"]
-        )
+        prediction_metrics = self._compute_prediction_metrics(results, losses)
 
         self.log("val_loss", losses["total_loss"], prog_bar=True)
         self._log_mesh_losses("val", losses, batch_size=imgs.shape[0])
-        self.log("val_mpjpe_3d", val_mpjpe_3d, prog_bar=True)
-        self.log("val_pa_mpjpe_3d", val_pa_mpjpe_3d, prog_bar=False)
+        self._log_prediction_metrics(
+            "val", prediction_metrics, batch_size=imgs.shape[0]
+        )
         self._log_scale_diagnostics(
             "val",
             pred_mesh_joints,
@@ -335,22 +398,16 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         )
         losses = self._compute_mesh_losses(batch, results, imgs.shape[-2:])
         pred_mesh_joints = results["pred_mesh_joints"]
-        test_mpjpe_3d = super()._compute_mpjpe_3d(
-            pred_mesh_joints,
-            losses["gt_pose_relative"],
-            losses["joint_valid"],
-        )
-        test_pa_mpjpe_3d = self._compute_pa_mpjpe_3d(
-            pred_mesh_joints, losses["gt_pose_relative"]
-        )
+        prediction_metrics = self._compute_prediction_metrics(results, losses)
         test_root_rigid_mpjpe_3d = self._compute_root_rigid_mpjpe_3d(
             pred_mesh_joints, losses["gt_pose_relative"]
         )
 
         self.log("test_loss", losses["total_loss"], prog_bar=True)
         self._log_mesh_losses("test", losses, batch_size=imgs.shape[0])
-        self.log("test_mpjpe_3d", test_mpjpe_3d, prog_bar=True)
-        self.log("test_pa_mpjpe_3d", test_pa_mpjpe_3d, prog_bar=True)
+        self._log_prediction_metrics(
+            "test", prediction_metrics, batch_size=imgs.shape[0]
+        )
         self.log("test_root_rigid_mpjpe_3d", test_root_rigid_mpjpe_3d, prog_bar=True)
         self._log_scale_diagnostics(
             "test",

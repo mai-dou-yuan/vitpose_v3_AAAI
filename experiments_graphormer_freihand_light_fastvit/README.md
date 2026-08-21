@@ -43,6 +43,19 @@ supervises the normalized Initial 2D Head and therefore guides Stage 0 sampling;
 the 3D terms supervise mesh-derived joints and mesh vertices. Training,
 validation and test log every component and the weighted total separately.
 
+Train and test commands create two CSV logs with the same `version_N` id:
+
+- `outputs/lightning_logs/version_N/metrics.csv` keeps all losses, metrics and
+  diagnostics, including final MPVPE/PA-MPVPE and per-stage MPJPE/PA-MPJPE.
+- `outputs/lightning_logs_summary/version_N/metrics.csv` is the compact view.
+  It contains only final MPJPE/PA-MPJPE, each refinement stage's
+  MPJPE/PA-MPJPE, and final MPVPE/PA-MPVPE (plus `epoch`/`step` indices).
+
+Training metrics in the compact CSV are epoch averages; validation and test
+metrics are dataset averages. MPVPE uses the same wrist-relative meter-space
+vertices as mesh supervision, while PA-MPVPE applies one similarity Procrustes
+alignment per sample before measuring vertex error.
+
 Older checkpoints can initialize the new architecture through the non-strict,
 weights-only loader. It prints every missing/unexpected key; for the expected
 legacy case every missing tensor belongs to the new 2D/mesh heads and there are

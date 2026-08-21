@@ -22,6 +22,9 @@ from experiments_graphormer_freihand_light_fastvit.config_utils import (
 from experiments_graphormer_freihand_light_fastvit.lightning_module import (
     FreiHANDPoseLightningModule,
 )
+from experiments_graphormer_freihand_light_fastvit.logging_utils import (
+    build_csv_loggers,
+)
 from experiments_graphormer_freihand_light_fastvit.checkpoint_utils import (
     is_legacy_initial_2d_checkpoint,
     load_pose_checkpoint_weights,
@@ -114,6 +117,9 @@ def main():
 
     ensure_dir(checkpoint_dir)
     ensure_dir(config["output"]["default_root_dir"])
+    loggers = build_csv_loggers(config["output"]["default_root_dir"])
+    print(f"详细指标日志: {loggers[0].log_dir}/metrics.csv")
+    print(f"精简指标日志: {loggers[1].log_dir}/metrics.csv")
 
     checkpoint_callback = ModelCheckpoint(
         dirpath=checkpoint_dir,
@@ -135,6 +141,7 @@ def main():
         devices=config["training"].get("devices", 1),
         precision=config["training"].get("precision", 32),
         callbacks=[checkpoint_callback, early_stop_callback],
+        logger=loggers,
         log_every_n_steps=config["training"].get("log_every_n_steps", 20),
         gradient_clip_val=config["training"].get("gradient_clip_val", 1.0),
         default_root_dir=config["output"]["default_root_dir"],

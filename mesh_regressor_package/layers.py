@@ -88,7 +88,7 @@ class AttentionBlock(nn.Module):
 
         self.norm1 = norm_layer(dim_out) if pre_norm else nn.Identity()
         self.token_mixer = nn.MultiheadAttention(
-            dim_out, nhead, dropout=dropout, batch_first=True
+            dim_out, nhead, dropout=dropout, batch_first=True,
         )
         self.norm2 = norm_layer(dim_out)
         self.mlp = Mlp(
@@ -105,7 +105,9 @@ class AttentionBlock(nn.Module):
         if self.dim != self.dim_out:
             x = self.proj(x)
         x_norm = self.norm1(x)
-        x = x + self.drop_path(self.token_mixer(x_norm, x_norm, x_norm)[0])
+        x = x + self.drop_path(
+            self.token_mixer(x_norm, x_norm, x_norm, need_weights=False)[0]
+        )
         return x + self.drop_path(self.mlp(self.norm2(x)))
 
 
