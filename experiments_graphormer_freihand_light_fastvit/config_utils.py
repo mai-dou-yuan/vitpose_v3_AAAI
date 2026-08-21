@@ -67,14 +67,32 @@ def build_datasets(config):
     }
 
 
-def build_dataloader(dataset, batch_size, num_workers, shuffle, pin_memory=False):
+def build_dataloader(
+    dataset,
+    batch_size,
+    num_workers,
+    shuffle,
+    pin_memory=False,
+    prefetch_factor=False,
+):
     """Create a DataLoader with a CUDA-compatible memory-pinning setting.
 
     ``pin_memory`` is deliberately configurable rather than hard-coded.  Some
     PyTorch/CUDA combinations fail in the background pin-memory thread before
-    the first validation batch is evaluated.
+    the first validation batch is evaluated. ``prefetch_factor=False`` keeps
+    PyTorch's default; a positive integer overrides it for multi-worker loaders.
     """
+    if prefetch_factor is not False and (
+        isinstance(prefetch_factor, bool)
+        or not isinstance(prefetch_factor, int)
+        or prefetch_factor <= 0
+    ):
+        raise ValueError("prefetch_factor must be false or a positive integer")
+
     persistent_workers = bool(num_workers and num_workers > 0)
+    loader_kwargs = {}
+    if persistent_workers and prefetch_factor is not False:
+        loader_kwargs["prefetch_factor"] = prefetch_factor
     return DataLoader(
         dataset,
         batch_size=batch_size,
@@ -82,6 +100,7 @@ def build_dataloader(dataset, batch_size, num_workers, shuffle, pin_memory=False
         num_workers=num_workers,
         pin_memory=pin_memory,
         persistent_workers=persistent_workers,
+        **loader_kwargs,
     )
 
 

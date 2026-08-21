@@ -1,4 +1,4 @@
-"""Checkpoint loading helpers for the Initial 2D Head architecture update."""
+"""Checkpoint loading helpers for experiment architecture updates."""
 
 from pathlib import Path
 
@@ -6,6 +6,7 @@ import torch
 
 
 INITIAL_2D_HEAD_PREFIX = "initial_2d_head."
+MESH_CROSS_STAGE_ATTENTION_PREFIX = "mesh_regressor.cross_stage_attn."
 MESH_HEAD_PREFIXES = (
     "mesh_token_projection.",
     "mesh_regressor.",
@@ -37,6 +38,11 @@ def load_pose_checkpoint_weights(model, checkpoint_path):
     initial_head_missing_keys = [
         key for key in missing_keys if key.startswith(INITIAL_2D_HEAD_PREFIX)
     ]
+    mesh_attention_missing_keys = [
+        key
+        for key in missing_keys
+        if key.startswith(MESH_CROSS_STAGE_ATTENTION_PREFIX)
+    ]
     architecture_missing_keys = [
         key
         for key in missing_keys
@@ -47,6 +53,11 @@ def load_pose_checkpoint_weights(model, checkpoint_path):
     print(
         "[checkpoint] Initial 2D Head missing keys "
         f"({len(initial_head_missing_keys)}): {initial_head_missing_keys or 'none'}"
+    )
+    print(
+        "[checkpoint] Mesh Cross-Stage Attention missing keys "
+        f"({len(mesh_attention_missing_keys)}): "
+        f"{mesh_attention_missing_keys or 'none'}"
     )
     print(
         "[checkpoint] new architecture missing keys "
@@ -60,12 +71,13 @@ def load_pose_checkpoint_weights(model, checkpoint_path):
         "missing_keys": missing_keys,
         "unexpected_keys": unexpected_keys,
         "initial_2d_head_missing_keys": initial_head_missing_keys,
+        "mesh_attention_missing_keys": mesh_attention_missing_keys,
         "architecture_missing_keys": architecture_missing_keys,
     }
 
 
 def is_legacy_initial_2d_checkpoint(load_report):
-    """Return whether only newly introduced prediction heads are absent."""
+    """Return whether only parameters introduced by architecture updates are absent."""
     missing_keys = load_report["missing_keys"]
     architecture_missing_keys = load_report.get(
         "architecture_missing_keys", load_report["initial_2d_head_missing_keys"]

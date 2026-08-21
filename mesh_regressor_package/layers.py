@@ -122,3 +122,64 @@ class LinearUpsample(nn.Module):
         x = x.permute(0, 2, 1)
         x = self.upsample(x)
         return x.permute(0, 2, 1)
+
+
+class MultiScaleCrossStageAttention(nn.Module):
+    """Fuse 21/84/336-token history into the final 778 vertex tokens."""
+
+    def __init__(
+        self,
+        d_attn: int = 64,
+        num_heads: int = 4,
+        ffn_ratio: int = 4,
+    ) -> None:
+        super().__init__()
+        if d_attn != 64:
+            raise ValueError("d_attn must be 64 to match the vertex token width")
+        if d_attn % num_heads != 0:
+            raise ValueError("d_attn must be divisible by num_heads")
+
+        self.proj21 = nn.Linear(256, d_attn)
+        self.proj84 = nn.Linear(256, d_attn)
+        self.proj336 = nn.Linear(128, d_attn)
+
+        self.stage_embed21 = nn.Parameter(torch.zeros(1, 1, d_attn))
+        self.stage_embed84 = nn.Parameter(torch.zeros(1, 1, d_attn))
+        self.stage_embed336 = nn.Parameter(torch.zeros(1, 1, d_attn))
+
+        self.norm_q = nn.LayerNorm(d_attn)
+        self.norm_kv = nn.LayerNorm(d_attn)
+        self.cross_attn = nn.MultiheadAttention(
+            embed_dim=d_attn,
+            num_heads=num_heads,
+            batch_first=True,
+        )
+
+        self.norm_ffn = nn.LayerNorm(d_attn)
+        self.ffn = nn.Sequential(
+            nn.Linear(d_attn, d_attn * ffn_ratio),
+            nn.GELU(),
+            nn.Linear(d_attn * ffn_ratio, d_attn),
+        )
+
+    def forward(
+        self,
+        x21: torch.Tensor,
+        x84: torch.Tensor,
+        x336: torch.Tensor,
+        x778: torch.Tensor,
+    ) -> torch.Tensor:
+        h21 = self.proj21(x21) + self.stage_embed21
+        h84 = self.proj84(x84) + self.stage_embed84
+        h336 = self.proj336(x336) + self.stage_embed336
+        history = torch.cat((h21, h84, h336), dim=1)
+
+        kv = self.norm_kv(history)
+        cross_feature = self.cross_attn(
+            query=self.norm_q(x778),
+            key=kv,
+            value=kv,
+            need_weights=False,
+        )[0]
+        x778 = x778 + cross_feature
+        return x778 + self.ffn(self.norm_ffn(x778))

@@ -5,7 +5,11 @@ from typing import Mapping, Sequence
 import torch
 import torch.nn as nn
 
-from .layers import AttentionBlock, LinearUpsample
+from .layers import (
+    AttentionBlock,
+    LinearUpsample,
+    MultiScaleCrossStageAttention,
+)
 
 
 class MeshRegressor(nn.Module):
@@ -48,6 +52,7 @@ class MeshRegressor(nn.Module):
             64, depths[2], dropout, first_prenorms[2]
         )
         self.upsample_3 = LinearUpsample(336, 778)
+        self.cross_stage_attn = MultiScaleCrossStageAttention()
         self.pred_final = nn.Linear(64, 3)
 
         self.pos_emb_1 = nn.Parameter(torch.zeros(1, 21, 256))
@@ -96,7 +101,12 @@ class MeshRegressor(nn.Module):
 
     def _load_compatible_state(self, source_state: Mapping[str, torch.Tensor]) -> None:
         target_state = self.state_dict()
-        missing = [key for key in target_state if key not in source_state]
+        optional_prefix = "cross_stage_attn."
+        missing = [
+            key
+            for key in target_state
+            if key not in source_state and not key.startswith(optional_prefix)
+        ]
         mismatched = [
             key
             for key in target_state
@@ -107,7 +117,12 @@ class MeshRegressor(nn.Module):
                 "incompatible regressor weights; "
                 f"missing keys: {missing}, shape-mismatched keys: {mismatched}"
             )
-        self.load_state_dict({key: source_state[key] for key in target_state})
+        compatible_state = {
+            key: source_state[key]
+            for key in target_state
+            if key in source_state
+        }
+        self.load_state_dict(compatible_state, strict=False)
 
     def forward(self, joint_tokens: torch.Tensor) -> torch.Tensor:
         """
@@ -127,10 +142,11 @@ class MeshRegressor(nn.Module):
                 f"got {tuple(joint_tokens.shape)}"
             )
 
-        x = self.encoder_1(self.proj_1(joint_tokens + self.pos_emb_1))
-        x = self.upsample_1(x)
-        x = self.encoder_2(self.proj_2(x + self.pos_emb_2))
-        x = self.upsample_2(x)
-        x = self.encoder_3(self.proj_3(x + self.pos_emb_3))
-        x = self.upsample_3(x)
-        return self.pred_final(x)
+        x21 = self.encoder_1(self.proj_1(joint_tokens + self.pos_emb_1))
+        x84 = self.upsample_1(x21)
+        x84_encoded = self.encoder_2(self.proj_2(x84 + self.pos_emb_2))
+        x336 = self.upsample_2(x84_encoded)
+        x336_encoded = self.encoder_3(self.proj_3(x336 + self.pos_emb_3))
+        x778 = self.upsample_3(x336_encoded)
+        x778 = self.cross_stage_attn(x21, x84, x336, x778)
+        return self.pred_final(x778)

@@ -32,6 +32,9 @@ training:
   batch_size: 64
   max_epochs: 260
   num_workers: 8
+  # Set a positive integer explicitly, or false to use PyTorch's default.
+  # Ignored when num_workers is 0.
+  prefetch_factor: false
   # Disabled for compatibility with the current PyTorch 2.0.1 + RTX 4090 D setup.
   # Re-enable after upgrading PyTorch/CUDA and confirming DataLoader stability.
   pin_memory: false

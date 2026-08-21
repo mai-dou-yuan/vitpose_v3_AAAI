@@ -31,7 +31,9 @@ The refinement flow is:
 - Stage 2: unchanged Full CA; no local reference coordinates.
 
 After every refinement stage, the latest joint tokens pass through the shared
-SimpleHand mesh regressor to produce 778 MANO vertices. A registered MANO joint
+SimpleHand mesh regressor to produce 778 MANO vertices. Its final 778 vertex
+tokens use cross-attention to retrieve the 21/84/336-token intermediate mesh
+features before vertex prediction. A registered MANO joint
 regressor plus fingertip lookup converts those vertices to 21 joints. Predictions
 and FreiHAND mesh/joint targets are wrist-relative and retain FreiHAND's meter
 units and joint order. The old token-coordinate 3D head remains in the forward
@@ -58,9 +60,10 @@ alignment per sample before measuring vertex error.
 
 Older checkpoints can initialize the new architecture through the non-strict,
 weights-only loader. It prints every missing/unexpected key; for the expected
-legacy case every missing tensor belongs to the new 2D/mesh heads and there are
-no unexpected tensors. Training then starts a fresh optimizer because the legacy
-optimizer parameter groups do not contain the new heads. Exact current
+legacy case every missing tensor belongs to the new 2D/mesh modules (including
+the mesh cross-stage attention) and there are no unexpected tensors. Training
+then starts a fresh optimizer because the legacy optimizer parameter groups do
+not contain the new modules. Exact current
 checkpoints still resume full trainer state. Testing rejects legacy checkpoints
 because a randomly initialized coordinate head would make Stage 0 results
 invalid.
@@ -76,7 +79,10 @@ The default FreiHAND config enables train-only augmentation:
 - grouped background sampling: one of FreiHAND's four image variants is drawn
   for each of the 32,560 distinct poses on every epoch.
 
-Validation and test images keep the original deterministic preprocessing. The
+Validation and test images keep the original deterministic preprocessing.
+`training.prefetch_factor` accepts a positive integer or `false`; `false`
+leaves the DataLoader at PyTorch's default, and the setting is ignored when
+`training.num_workers` is `0`. The
 learning-rate warm-up length is configured by `training.lr_warmup_epochs`
 (`0` disables it). Independently, ViTPose is frozen for
 `training.backbone_freeze_epochs` and then fine-tuned with a lower learning

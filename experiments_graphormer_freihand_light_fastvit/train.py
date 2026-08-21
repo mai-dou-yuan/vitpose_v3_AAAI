@@ -66,6 +66,7 @@ def main():
     num_workers = config["training"]["num_workers"]
     learning_rate = config["training"]["learning_rate"]
     pin_memory = config["training"].get("pin_memory", False)
+    prefetch_factor = config["training"].get("prefetch_factor", False)
 
     checkpoint_dir = args.checkpoint_dir or config["output"]["checkpoint_dir"]
     resume_ckpt_path = args.ckpt_path or config["model"].get("ckpt_path") or None
@@ -75,13 +76,28 @@ def main():
     print(f"正在加载 FreiHAND 数据: {config['data']['root']}")
     datasets = build_datasets(config)
     train_loader = build_dataloader(
-        datasets["train"], batch_size, num_workers, shuffle=True, pin_memory=pin_memory
+        datasets["train"],
+        batch_size,
+        num_workers,
+        shuffle=True,
+        pin_memory=pin_memory,
+        prefetch_factor=prefetch_factor,
     )
     val_loader = build_dataloader(
-        datasets["val"], batch_size, num_workers, shuffle=False, pin_memory=pin_memory
+        datasets["val"],
+        batch_size,
+        num_workers,
+        shuffle=False,
+        pin_memory=pin_memory,
+        prefetch_factor=prefetch_factor,
     )
     test_loader = build_dataloader(
-        datasets["test"], batch_size, num_workers, shuffle=False, pin_memory=pin_memory
+        datasets["test"],
+        batch_size,
+        num_workers,
+        shuffle=False,
+        pin_memory=pin_memory,
+        prefetch_factor=prefetch_factor,
     )
 
     print(
@@ -156,12 +172,12 @@ def main():
         if is_legacy_initial_2d_checkpoint(load_report):
             trainer_resume_ckpt_path = None
             print(
-                "检测到旧架构 checkpoint：已非严格加载兼容权重并报告新 2D/mesh "
-                "head missing keys；其优化器参数组不含新 head，因此从新优化器开始训练。"
+                "检测到旧架构 checkpoint：已非严格加载兼容权重并报告新增 2D/mesh "
+                "模块的 missing keys；旧优化器参数组不完整，因此从新优化器开始训练。"
             )
         elif load_report["missing_keys"] or load_report["unexpected_keys"]:
             raise RuntimeError(
-                "checkpoint 除 Initial 2D Head 外仍有不兼容键，拒绝恢复训练。"
+                "checkpoint 含预期新增模块以外的不兼容键，拒绝恢复训练。"
             )
         else:
             print(f"从 checkpoint 完整恢复训练: {resume_ckpt_path}")

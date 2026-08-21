@@ -331,6 +331,28 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         )
         self.assertFalse(report["unexpected_keys"])
 
+    def test_pre_attention_checkpoint_reports_new_mesh_attention_keys(self):
+        model = build_model(lightning_wrapper=True)
+        previous_state = {
+            key: value.detach().clone()
+            for key, value in model.state_dict().items()
+            if not key.startswith("mesh_regressor.cross_stage_attn.")
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            checkpoint_path = Path(tmp_dir) / "pre_attention.ckpt"
+            torch.save({"state_dict": previous_state}, checkpoint_path)
+            report = load_pose_checkpoint_weights(model, checkpoint_path)
+
+        self.assertTrue(is_legacy_initial_2d_checkpoint(report))
+        self.assertTrue(report["mesh_attention_missing_keys"])
+        self.assertEqual(
+            report["missing_keys"], report["mesh_attention_missing_keys"]
+        )
+        self.assertEqual(
+            report["missing_keys"], report["architecture_missing_keys"]
+        )
+        self.assertFalse(report["unexpected_keys"])
+
     def test_legacy_detection_rejects_unexpected_keys(self):
         report = {
             "missing_keys": ["initial_2d_head.spatial_encoder.0.weight"],

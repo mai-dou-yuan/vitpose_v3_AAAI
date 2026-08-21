@@ -67,6 +67,7 @@ def main():
         num_workers=config["training"]["num_workers"],
         shuffle=False,
         pin_memory=config["training"].get("pin_memory", False),
+        prefetch_factor=config["training"].get("prefetch_factor", False),
     )
 
     print(f"测试集加载完成: {len(test_dataset)}")
@@ -101,7 +102,7 @@ def main():
     load_report = load_pose_checkpoint_weights(system, ckpt_path)
     if load_report["missing_keys"] or load_report["unexpected_keys"]:
         raise RuntimeError(
-            "测试 checkpoint 必须包含完整的 Initial 2D 和 mesh heads；"
+            "测试 checkpoint 必须包含完整的 Initial 2D 和 mesh 模块；"
             "旧架构 checkpoint 只能用于重新训练初始化，不能直接测试。"
         )
 
