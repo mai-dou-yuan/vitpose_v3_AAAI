@@ -54,7 +54,7 @@ training:
   precision: 32
   gradient_clip_val: 1.0
   log_every_n_steps: 100
-  early_stop_patience: 80
+  early_stop_patience: 240
 
 model:
   backbone: "vitpose_plus_base"
