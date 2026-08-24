@@ -609,9 +609,10 @@ class PoseLightningModule(pl.LightningModule):
                  vitpose_dataset_source=5, feature_dim=None, layers=[3, 6, -1],
                  upsample_dim=256, num_refine_layers=3, use_gradient_checkpointing=True,
                  local_grid_size=5, local_grid_radius=2.0,
-                 # Retained only so pre-mesh checkpoint hyperparameters load.
                  initial_2d_loss_weight=0.1,
-                 uv_loss_weight=1.0, joints_loss_weight=10.0,
+                 joint_2d_loss_weight=0.02,
+                 joint_3d_loss_weight=1.0,
+                 stage_supervision_weights=(0.1, 0.3, 1.0),
                  vertices_loss_weight=10.0,
                  initial_2d_bottleneck_channels=16,
                  initial_2d_pooled_size=(4, 3),
@@ -619,11 +620,10 @@ class PoseLightningModule(pl.LightningModule):
                  initial_2d_dropout=0.1): # 默认层数建议设为3
         super().__init__()
         self.save_hyperparameters() 
-        if initial_2d_loss_weight < 0:
-            raise ValueError("initial_2d_loss_weight must be non-negative")
         loss_weights = {
-            "uv_loss_weight": uv_loss_weight,
-            "joints_loss_weight": joints_loss_weight,
+            "initial_2d_loss_weight": initial_2d_loss_weight,
+            "joint_2d_loss_weight": joint_2d_loss_weight,
+            "joint_3d_loss_weight": joint_3d_loss_weight,
             "vertices_loss_weight": vertices_loss_weight,
         }
         for name, value in loss_weights.items():
@@ -631,13 +631,29 @@ class PoseLightningModule(pl.LightningModule):
                 raise ValueError(f"{name} must be non-negative")
         if num_joints != 21:
             raise ValueError("MeshRegressor requires exactly 21 joint tokens")
+        if num_refine_layers < 1:
+            raise ValueError("num_refine_layers must be positive")
+        stage_supervision_weights = tuple(
+            float(weight) for weight in stage_supervision_weights
+        )
+        if len(stage_supervision_weights) < num_refine_layers:
+            raise ValueError(
+                "stage_supervision_weights must provide at least one weight per "
+                f"refinement stage, got {len(stage_supervision_weights)} weights "
+                f"for {num_refine_layers} stages"
+            )
+        if any(weight < 0 for weight in stage_supervision_weights):
+            raise ValueError("stage_supervision_weights must be non-negative")
+        if sum(stage_supervision_weights[-num_refine_layers:]) <= 0:
+            raise ValueError("active stage_supervision_weights must have a positive sum")
         self.upsample_dim = upsample_dim
         self.num_joints = num_joints
         self.num_refine_layers = num_refine_layers
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.initial_2d_loss_weight = float(initial_2d_loss_weight)
-        self.uv_loss_weight = float(uv_loss_weight)
-        self.joints_loss_weight = float(joints_loss_weight)
+        self.joint_2d_loss_weight = float(joint_2d_loss_weight)
+        self.joint_3d_loss_weight = float(joint_3d_loss_weight)
+        self.stage_supervision_weights = stage_supervision_weights
         self.vertices_loss_weight = float(vertices_loss_weight)
         
         # 1. Backbone
@@ -962,7 +978,12 @@ class PoseLightningModule(pl.LightningModule):
         if valid_mask is not None:
             finite = finite & valid_mask.to(device=finite.device, dtype=torch.bool)
         if not torch.any(finite):
-            return per_joint_error.nan_to_num().sum() * 0.0
+            safe_error = torch.where(
+                torch.isfinite(per_joint_error),
+                per_joint_error,
+                torch.zeros_like(per_joint_error),
+            )
+            return safe_error.sum() * 0.0
         return per_joint_error[finite].mean()
 
     def _compute_pa_mpjpe_3d(self, pred, gt):

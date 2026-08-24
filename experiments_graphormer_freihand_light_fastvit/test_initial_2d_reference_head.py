@@ -205,7 +205,7 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
             ],
         )
 
-    def test_training_loss_uses_2d_and_final_mesh_predictions_only(self):
+    def test_training_loss_uses_stage_joints_and_mesh_vertices_only(self):
         torch.manual_seed(2)
         model = build_model(lightning_wrapper=True)
         cam_k = torch.tensor(
@@ -215,15 +215,14 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         gt_pose[..., 2] += 0.6
         gt_pose_2d = model._project_3d_to_2d(gt_pose, cam_k)
         gt_relative = model._make_root_relative(gt_pose)
-        stage_predictions = [gt_relative.clone().requires_grad_() for _ in range(3)]
+        stage_predictions = [
+            (gt_relative + offset).requires_grad_()
+            for offset in (0.03, 0.02, 0.01)
+        ]
         gt_vertices = gt_pose[:, :1] + torch.randn(1, 778, 3) * 0.02
         gt_vertices_relative = gt_vertices - gt_pose[:, :1]
         pred_mesh_joints = (gt_relative + 0.01).requires_grad_()
         pred_vertices = (gt_vertices_relative + 0.02).requires_grad_()
-        stage_mesh_joints = [
-            (gt_relative + offset).requires_grad_()
-            for offset in (0.03, 0.02, 0.01)
-        ]
         gt_normalized = gt_pose_2d / 223.0
         initial_prediction = (gt_normalized + 0.02).clamp(0.0, 1.0).requires_grad_()
         results = {
@@ -231,7 +230,6 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
             "pred_mesh_joints": pred_mesh_joints,
             "pred_vertices": pred_vertices,
             "all_stage_pose3d": stage_predictions,
-            "all_stage_mesh_joints": stage_mesh_joints,
             "initial_pose2d_normalized": initial_prediction,
         }
         model.forward = mock.Mock(return_value=results)
@@ -252,12 +250,35 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
             torch.ones(1, 21, dtype=torch.bool),
         )
         loss = model.training_step(batch, batch_idx=0)
-        expected_joint_loss = F.l1_loss(pred_mesh_joints, gt_relative)
+        stage_weights = model._normalized_stage_weights(3, stage_predictions[0])
+        expected_stage_3d_losses = torch.stack(
+            [
+                graphormer.PoseLightningModule._compute_mpjpe_3d(
+                    model, prediction, gt_relative
+                )
+                for prediction in stage_predictions
+            ]
+        )
+        expected_joint_3d_loss = (expected_stage_3d_losses * stage_weights).sum()
+        expected_stage_2d_losses = torch.stack(
+            [
+                model._compute_joint_2d_loss(
+                    prediction + gt_pose[:, :1],
+                    gt_pose_2d,
+                    cam_k,
+                    (224, 224),
+                    torch.ones(1, 21, dtype=torch.bool),
+                )
+                for prediction in stage_predictions
+            ]
+        )
+        expected_joint_2d_loss = (expected_stage_2d_losses * stage_weights).sum()
         expected_vertex_loss = F.l1_loss(pred_vertices, gt_vertices_relative)
         torch.testing.assert_close(
             loss,
-            model.uv_loss_weight * expected_metrics["loss"]
-            + model.joints_loss_weight * expected_joint_loss
+            model.joint_3d_loss_weight * expected_joint_3d_loss
+            + model.joint_2d_loss_weight * expected_joint_2d_loss
+            + model.initial_2d_loss_weight * expected_metrics["loss"]
             + model.vertices_loss_weight * expected_vertex_loss,
             atol=1e-6,
             rtol=1e-5,
@@ -266,16 +287,21 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
         self.assertTrue(
             {
                 "train_loss",
-                "train_loss_2d",
-                "train_loss_3d",
-                "train_loss_vert",
+                "train_joint_2d_loss",
+                "train_joint_3d_loss",
+                "train_main_joint_3d_loss",
+                "train_vertex_loss",
                 "train_total_loss",
                 "train_initial_2d_loss",
                 "train_initial_2d_epe_px",
+                "train_initial_2d_weighted_ratio",
+                "train_joint_2d_weighted_ratio",
                 "train_mpvpe_epoch",
                 "train_pa_mpvpe_epoch",
-                "train_stage_0_mpjpe_3d_epoch",
-                "train_stage_2_pa_mpjpe_3d_epoch",
+                "train_stage1_joint_2d_loss_epoch",
+                "train_stage1_joint_3d_loss_epoch",
+                "train_stage3_joint_2d_loss_epoch",
+                "train_stage3_joint_3d_loss_epoch",
             }.issubset(logged_names)
         )
         self.assertTrue(
@@ -283,15 +309,58 @@ class Initial2DCoordinateHeadTest(unittest.TestCase):
                 "train_initial_2d_epe_normalized",
                 "train_initial_2d_pck",
                 "train_initial_2d_saturation_ratio",
-                "train_initial_2d_weighted_ratio",
+                "train_stage_0_mpjpe_3d_epoch",
             }.isdisjoint(logged_names)
         )
         loss.backward()
         self.assertIsNotNone(initial_prediction.grad)
         self.assertGreater(initial_prediction.grad.abs().sum().item(), 0.0)
-        self.assertIsNotNone(pred_mesh_joints.grad)
+        self.assertIsNone(pred_mesh_joints.grad)
         self.assertIsNotNone(pred_vertices.grad)
-        self.assertTrue(all(prediction.grad is None for prediction in stage_predictions))
+        self.assertTrue(
+            all(prediction.grad is not None for prediction in stage_predictions)
+        )
+        self.assertTrue(
+            all(
+                prediction.grad.abs().sum().item() > 0.0
+                for prediction in stage_predictions
+            )
+        )
+
+    def test_joint_losses_ignore_invalid_joints(self):
+        model = build_model(lightning_wrapper=True)
+        gt_pose = torch.zeros(1, 21, 3)
+        gt_pose[..., 2] = 0.6
+        gt_relative = model._make_root_relative(gt_pose)
+        cam_k = torch.tensor(
+            [[[500.0, 0.0, 111.5], [0.0, 500.0, 111.5], [0.0, 0.0, 1.0]]]
+        )
+        gt_pose_2d = model._project_3d_to_2d(gt_pose, cam_k)
+        valid = torch.ones(1, 21, dtype=torch.bool)
+        valid[:, 5] = False
+        stage_predictions = [gt_relative.clone() for _ in range(3)]
+        for prediction in stage_predictions:
+            prediction[:, 5] = 1000.0
+        gt_vertices = gt_pose[:, :1].expand(-1, 778, -1).clone()
+        results = {
+            "pred_mesh_joints": torch.full_like(gt_pose, 1000.0),
+            "pred_vertices": torch.zeros_like(gt_vertices),
+            "all_stage_pose3d": stage_predictions,
+            "initial_pose2d_normalized": gt_pose_2d / 223.0,
+        }
+        batch = {
+            "gt_pose": gt_pose,
+            "gt_vertices": gt_vertices,
+            "gt_pose_2d": gt_pose_2d,
+            "cam_k": cam_k,
+            "joint_valid": valid,
+        }
+
+        losses = model._compute_losses(batch, results, (224, 224))
+
+        torch.testing.assert_close(losses["joint_3d_loss"], torch.tensor(0.0))
+        torch.testing.assert_close(losses["joint_2d_loss"], torch.tensor(0.0))
+        torch.testing.assert_close(losses["vertex_loss"], torch.tensor(0.0))
 
     def test_vertex_metrics_use_euclidean_error_and_similarity_alignment(self):
         model = build_model(lightning_wrapper=True)

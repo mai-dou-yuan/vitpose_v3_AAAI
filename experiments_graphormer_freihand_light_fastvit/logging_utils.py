@@ -11,13 +11,13 @@ _FINAL_SUMMARY_METRIC = re.compile(
     r"^(?:val|test)_(?:pa_)?(?:mpjpe_3d|mpvpe)$"
 )
 _STAGE_SUMMARY_METRIC = re.compile(
-    r"^(?:val|test)_stage_\d+_(?:pa_)?mpjpe_3d$"
+    r"^(?:val|test)_stage\d+_joint_3d_loss$"
 )
 _TRAIN_FINAL_SUMMARY_METRIC = re.compile(
     r"^train_(?:pa_)?(?:mpjpe_3d|mpvpe)_epoch$"
 )
 _TRAIN_STAGE_SUMMARY_METRIC = re.compile(
-    r"^train_stage_\d+_(?:pa_)?mpjpe_3d_epoch$"
+    r"^train_stage\d+_joint_3d_loss_epoch$"
 )
 
 
@@ -33,7 +33,7 @@ def is_summary_metric(name):
 
 
 class SummaryCSVLogger(CSVLogger):
-    """CSV logger that drops losses and diagnostics before writing metrics."""
+    """CSV logger that retains final metrics and per-stage 3D supervision."""
 
     def log_metrics(self, metrics, step=None):
         summary_metrics = {

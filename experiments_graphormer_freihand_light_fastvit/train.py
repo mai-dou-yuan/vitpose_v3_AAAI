@@ -116,8 +116,15 @@ def main():
         vitpose_dataset_source=config["model"].get("vitpose_dataset_source", 5),
         local_grid_size=config["model"].get("local_grid_size", 5),
         local_grid_radius=config["model"].get("local_grid_radius", 2.0),
-        uv_loss_weight=config["training"].get("uv_loss_weight", 1.0),
-        joints_loss_weight=config["training"].get("joints_loss_weight", 10.0),
+        num_refine_layers=config["model"].get("num_refine_layers", 3),
+        initial_2d_loss_weight=config["training"].get(
+            "initial_2d_loss_weight", 0.1
+        ),
+        joint_2d_loss_weight=config["training"].get("joint_2d_loss_weight", 0.02),
+        joint_3d_loss_weight=config["training"].get("joint_3d_loss_weight", 1.0),
+        stage_supervision_weights=config["training"].get(
+            "stage_supervision_weights", (0.1, 0.3, 1.0)
+        ),
         vertices_loss_weight=config["training"].get("vertices_loss_weight", 10.0),
         initial_2d_bottleneck_channels=initial_head_cfg.get(
             "bottleneck_channels", 16

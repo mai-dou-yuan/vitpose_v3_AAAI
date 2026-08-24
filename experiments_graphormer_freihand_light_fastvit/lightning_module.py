@@ -57,6 +57,63 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
             break
         return valid
 
+    def _compute_joint_2d_loss(
+        self, pred_joints_3d, gt_joints_2d, cam_k, image_size, valid_mask=None
+    ):
+        """Project token-head joints and apply the reference branch's 2D loss."""
+        if pred_joints_3d.ndim != 3 or tuple(pred_joints_3d.shape[1:]) != (21, 3):
+            raise ValueError(
+                "Transformer joint predictions must have shape [B, 21, 3], got "
+                f"{tuple(pred_joints_3d.shape)}"
+            )
+        if gt_joints_2d.shape != pred_joints_3d.shape[:-1] + (2,):
+            raise ValueError(
+                "2D joint targets must have shape [B, 21, 2], got "
+                f"{tuple(gt_joints_2d.shape)}"
+            )
+        gt_joints_2d = gt_joints_2d.to(
+            device=pred_joints_3d.device, dtype=pred_joints_3d.dtype
+        )
+        cam_k = cam_k.to(device=pred_joints_3d.device, dtype=pred_joints_3d.dtype)
+        pred_joints_2d = self._project_3d_to_2d(pred_joints_3d, cam_k)
+        valid = (
+            torch.isfinite(pred_joints_2d).all(dim=-1)
+            & torch.isfinite(gt_joints_2d).all(dim=-1)
+        )
+        if valid_mask is not None:
+            valid = valid & valid_mask.to(device=valid.device, dtype=torch.bool)
+
+        if not torch.any(valid):
+            safe_prediction = torch.where(
+                torch.isfinite(pred_joints_2d),
+                pred_joints_2d,
+                torch.zeros_like(pred_joints_2d),
+            )
+            return safe_prediction.sum() * 0.0
+
+        image_scale = float(max(image_size))
+        loss = F.smooth_l1_loss(
+            pred_joints_2d / image_scale,
+            gt_joints_2d / image_scale,
+            reduction="none",
+            beta=1.0,
+        ).mean(dim=-1)
+        return loss[valid].mean()
+
+    def _normalized_stage_weights(self, num_stages, reference_tensor):
+        """Return increasing deep-supervision weights on the prediction device."""
+        if num_stages < 1:
+            raise ValueError("Deep supervision requires at least one prediction stage")
+        if num_stages > len(self.stage_supervision_weights):
+            raise ValueError(
+                f"Configured {len(self.stage_supervision_weights)} stage weights, "
+                f"but the model returned {num_stages} prediction stages"
+            )
+        weights = reference_tensor.new_tensor(
+            self.stage_supervision_weights[-num_stages:]
+        )
+        return weights / weights.sum()
+
     def _compute_initial_2d_metrics(
         self, pred_normalized, gt_joints_2d, image_size, valid_mask=None
     ):
@@ -84,7 +141,12 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
             valid = valid & valid_mask.to(device=valid.device, dtype=torch.bool)
 
         if not torch.any(valid):
-            zero = pred_normalized.nan_to_num().sum() * 0.0
+            safe_prediction = torch.where(
+                torch.isfinite(pred_normalized),
+                pred_normalized,
+                torch.zeros_like(pred_normalized),
+            )
+            zero = safe_prediction.sum() * 0.0
             return {
                 "loss": zero,
                 "epe_px": zero.detach(),
@@ -212,7 +274,10 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         if valid_mask is not None:
             finite = finite & valid_mask.to(device=finite.device, dtype=torch.bool)
         if not torch.any(finite):
-            return pred.nan_to_num().sum() * 0.0
+            safe_prediction = torch.where(
+                torch.isfinite(pred), pred, torch.zeros_like(pred)
+            )
+            return safe_prediction.sum() * 0.0
         per_point_loss = F.l1_loss(pred, target, reduction="none").mean(dim=-1)
         return per_point_loss[finite].mean()
 
@@ -234,47 +299,136 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         gt_wrist = gt_pose[:, self.root_joint_idx : self.root_joint_idx + 1, :]
         return self._make_root_relative(gt_pose), gt_vertices - gt_wrist
 
-    def _compute_mesh_losses(self, batch, results, image_size):
+    def _compute_losses(self, batch, results, image_size):
         gt_pose_relative, gt_vertices_relative = self._mesh_supervision_targets(batch)
         joint_valid = self._joint_valid_mask(batch, batch["gt_pose"])
         vertex_valid = torch.isfinite(gt_vertices_relative).all(dim=-1)
-        loss_2d = self._compute_initial_2d_metrics(
+        initial_2d_metrics = self._compute_initial_2d_metrics(
             results["initial_pose2d_normalized"],
             batch["gt_pose_2d"],
             image_size,
             joint_valid,
         )
-        loss_3d = self._masked_l1_loss(
-            results["pred_mesh_joints"], gt_pose_relative, joint_valid
+        stage_predictions = results["all_stage_pose3d"]
+        if len(stage_predictions) != self.num_refine_layers:
+            raise ValueError(
+                f"Expected {self.num_refine_layers} Transformer stage predictions, "
+                f"got {len(stage_predictions)}"
+            )
+        for stage_idx, prediction in enumerate(stage_predictions, start=1):
+            if prediction.shape != gt_pose_relative.shape:
+                raise ValueError(
+                    f"Stage {stage_idx} joint prediction must have shape "
+                    f"{tuple(gt_pose_relative.shape)}, got {tuple(prediction.shape)}"
+                )
+        stage_weights = self._normalized_stage_weights(
+            len(stage_predictions), stage_predictions[0]
         )
-        loss_vert = self._masked_l1_loss(
+        compute_base_mpjpe = super()._compute_mpjpe_3d
+        stage_joint_3d_losses = [
+            compute_base_mpjpe(prediction, gt_pose_relative, joint_valid)
+            for prediction in stage_predictions
+        ]
+        joint_3d_loss = (
+            torch.stack(stage_joint_3d_losses) * stage_weights
+        ).sum()
+
+        gt_wrist = batch["gt_pose"][
+            :, self.root_joint_idx : self.root_joint_idx + 1, :
+        ].to(device=stage_predictions[0].device, dtype=stage_predictions[0].dtype)
+        stage_joint_2d_losses = [
+            self._compute_joint_2d_loss(
+                prediction + gt_wrist,
+                batch["gt_pose_2d"],
+                batch["cam_k"],
+                image_size,
+                joint_valid,
+            )
+            for prediction in stage_predictions
+        ]
+        joint_2d_loss = (
+            torch.stack(stage_joint_2d_losses) * stage_weights
+        ).sum()
+
+        vertex_loss = self._masked_l1_loss(
             results["pred_vertices"], gt_vertices_relative, vertex_valid
         )
         total_loss = (
-            self.uv_loss_weight * loss_2d["loss"]
-            + self.joints_loss_weight * loss_3d
-            + self.vertices_loss_weight * loss_vert
+            self.joint_3d_loss_weight * joint_3d_loss
+            + self.joint_2d_loss_weight * joint_2d_loss
+            + self.initial_2d_loss_weight * initial_2d_metrics["loss"]
+            + self.vertices_loss_weight * vertex_loss
         )
         return {
-            "loss_2d": loss_2d["loss"],
-            "loss_3d": loss_3d,
-            "loss_vert": loss_vert,
+            "joint_2d_loss": joint_2d_loss,
+            "joint_3d_loss": joint_3d_loss,
+            "main_joint_3d_loss": stage_joint_3d_losses[-1],
+            "vertex_loss": vertex_loss,
             "total_loss": total_loss,
-            "initial_2d_metrics": loss_2d,
+            "stage_joint_2d_losses": stage_joint_2d_losses,
+            "stage_joint_3d_losses": stage_joint_3d_losses,
+            "stage_weights": stage_weights,
+            "initial_2d_metrics": initial_2d_metrics,
             "gt_pose_relative": gt_pose_relative,
             "gt_vertices_relative": gt_vertices_relative,
             "joint_valid": joint_valid,
             "vertex_valid": vertex_valid,
         }
 
-    def _log_mesh_losses(self, prefix, losses, batch_size):
-        self.log(f"{prefix}_loss_2d", losses["loss_2d"], prog_bar=False)
-        self.log(f"{prefix}_loss_3d", losses["loss_3d"], prog_bar=False)
-        self.log(f"{prefix}_loss_vert", losses["loss_vert"], prog_bar=False)
+    def _log_losses(self, prefix, losses, batch_size):
+        self.log(
+            f"{prefix}_joint_2d_loss", losses["joint_2d_loss"], prog_bar=False
+        )
+        self.log(
+            f"{prefix}_joint_3d_loss", losses["joint_3d_loss"], prog_bar=False
+        )
+        self.log(
+            f"{prefix}_main_joint_3d_loss",
+            losses["main_joint_3d_loss"],
+            prog_bar=prefix != "test",
+        )
+        self.log(f"{prefix}_vertex_loss", losses["vertex_loss"], prog_bar=False)
         self.log(f"{prefix}_total_loss", losses["total_loss"], prog_bar=True)
         self._log_initial_2d_metrics(
             prefix, losses["initial_2d_metrics"], batch_size=batch_size
         )
+        self.log(
+            f"{prefix}_initial_2d_weighted_ratio",
+            self.initial_2d_loss_weight
+            * losses["initial_2d_metrics"]["loss"].detach()
+            / losses["joint_3d_loss"].detach().clamp_min(1e-8),
+            prog_bar=False,
+        )
+        self.log(
+            f"{prefix}_joint_2d_weighted_ratio",
+            self.joint_2d_loss_weight * losses["joint_2d_loss"].detach()
+            / losses["joint_3d_loss"].detach().clamp_min(1e-8),
+            prog_bar=False,
+        )
+        for stage_idx, (loss_2d, loss_3d) in enumerate(
+            zip(
+                losses["stage_joint_2d_losses"],
+                losses["stage_joint_3d_losses"],
+            ),
+            start=1,
+        ):
+            suffix = "_epoch" if prefix == "train" else ""
+            log_kwargs = {
+                "on_step": False,
+                "on_epoch": True,
+                "prog_bar": False,
+                "batch_size": batch_size,
+            }
+            self.log(
+                f"{prefix}_stage{stage_idx}_joint_2d_loss{suffix}",
+                loss_2d,
+                **log_kwargs,
+            )
+            self.log(
+                f"{prefix}_stage{stage_idx}_joint_3d_loss{suffix}",
+                loss_3d,
+                **log_kwargs,
+            )
 
     def _compute_prediction_metrics(self, results, losses):
         metrics = {
@@ -295,20 +449,6 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
                 results["pred_vertices"], losses["gt_vertices_relative"]
             ),
         }
-        stage_mesh_joints = results.get("all_stage_mesh_joints", ())
-        metrics["stage_metrics"] = [
-            {
-                "mpjpe_3d": super(
-                    FreiHANDPoseLightningModule, self
-                )._compute_mpjpe_3d(
-                    stage_joints, losses["gt_pose_relative"], losses["joint_valid"]
-                ),
-                "pa_mpjpe_3d": self._compute_pa_mpjpe_3d(
-                    stage_joints, losses["gt_pose_relative"]
-                ),
-            }
-            for stage_joints in stage_mesh_joints
-        ]
         return metrics
 
     def _log_prediction_metrics(self, prefix, metrics, batch_size):
@@ -343,26 +483,14 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
                     batch_size=batch_size,
                 )
 
-        for stage_idx, stage_metrics in enumerate(metrics["stage_metrics"]):
-            for name, value in stage_metrics.items():
-                suffix = "_epoch" if is_train else ""
-                self.log(
-                    f"{prefix}_stage_{stage_idx}_{name}{suffix}",
-                    value,
-                    on_step=False,
-                    on_epoch=True,
-                    prog_bar=False,
-                    batch_size=batch_size,
-                )
-
     def training_step(self, batch, batch_idx):
         imgs = batch["img"]
         results = self(
             imgs, imgs, cam_k=batch["cam_k"], root_3d=batch["origin_3d"]
         )
-        losses = self._compute_mesh_losses(batch, results, imgs.shape[-2:])
+        losses = self._compute_losses(batch, results, imgs.shape[-2:])
         self.log("train_loss", losses["total_loss"], prog_bar=True)
-        self._log_mesh_losses("train", losses, batch_size=imgs.shape[0])
+        self._log_losses("train", losses, batch_size=imgs.shape[0])
         with torch.no_grad():
             prediction_metrics = self._compute_prediction_metrics(results, losses)
             self._log_prediction_metrics(
@@ -375,12 +503,12 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         results = self(
             imgs, imgs, cam_k=batch["cam_k"], root_3d=batch["origin_3d"]
         )
-        losses = self._compute_mesh_losses(batch, results, imgs.shape[-2:])
+        losses = self._compute_losses(batch, results, imgs.shape[-2:])
         pred_mesh_joints = results["pred_mesh_joints"]
         prediction_metrics = self._compute_prediction_metrics(results, losses)
 
         self.log("val_loss", losses["total_loss"], prog_bar=True)
-        self._log_mesh_losses("val", losses, batch_size=imgs.shape[0])
+        self._log_losses("val", losses, batch_size=imgs.shape[0])
         self._log_prediction_metrics(
             "val", prediction_metrics, batch_size=imgs.shape[0]
         )
@@ -396,7 +524,7 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         results = self(
             imgs, imgs, cam_k=batch["cam_k"], root_3d=batch["origin_3d"]
         )
-        losses = self._compute_mesh_losses(batch, results, imgs.shape[-2:])
+        losses = self._compute_losses(batch, results, imgs.shape[-2:])
         pred_mesh_joints = results["pred_mesh_joints"]
         prediction_metrics = self._compute_prediction_metrics(results, losses)
         test_root_rigid_mpjpe_3d = self._compute_root_rigid_mpjpe_3d(
@@ -404,7 +532,7 @@ class FreiHANDPoseLightningModule(PoseLightningModule):
         )
 
         self.log("test_loss", losses["total_loss"], prog_bar=True)
-        self._log_mesh_losses("test", losses, batch_size=imgs.shape[0])
+        self._log_losses("test", losses, batch_size=imgs.shape[0])
         self._log_prediction_metrics(
             "test", prediction_metrics, batch_size=imgs.shape[0]
         )
