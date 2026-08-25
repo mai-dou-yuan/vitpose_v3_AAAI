@@ -1,0 +1,1009 @@
+{
+  "seed": 2051490545,
+  "split": "train",
+  "count": 50,
+  "config": "/home/duanmu/data/vitpose_v3/vitpose_v3/experiments_graphormer_dexycb_light_fastvit/configs/dexycb_graphormer.yaml",
+  "output_dir": "/home/duanmu/data/vitpose_v3/vitpose_v3/experiments_graphormer_dexycb_light_fastvit/sample_visualization/outputs/random_50_seed_2051490545",
+  "samples": [
+    {
+      "sample_number": 1,
+      "dataset_index": 26409,
+      "source": "20200928-subject-07/20200928_154520/840412060917/color_000032.jpg",
+      "output_folder": "samples/sample_001",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        486.6458435058594,
+        199.14389038085938
+      ],
+      "crop_scale": 139.60244750976562,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 768,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 2,
+      "dataset_index": 18359,
+      "source": "20200820-subject-03/20200820_145150/932122062010/color_000051.jpg",
+      "output_folder": "samples/sample_002",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        292.4529724121094,
+        150.7090301513672
+      ],
+      "crop_scale": 166.35377502441406,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 771,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 3,
+      "dataset_index": 6394,
+      "source": "20200813-subject-02/20200813_153544/932122060857/color_000015.jpg",
+      "output_folder": "samples/sample_003",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        279.7764892578125,
+        471.2471618652344
+      ],
+      "crop_scale": 207.31069946289062,
+      "valid_joints_in_frame": 0,
+      "valid_vertices_in_frame": 47,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 4,
+      "dataset_index": 25611,
+      "source": "20201022-subject-10/20201022_110843/836212060125/color_000013.jpg",
+      "output_folder": "samples/sample_004",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        195.14637756347656,
+        245.34088134765625
+      ],
+      "crop_scale": 137.06301879882812,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 5,
+      "dataset_index": 26277,
+      "source": "20200908-subject-05/20200908_150326/932122060861/color_000010.jpg",
+      "output_folder": "samples/sample_005",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        469.1802062988281,
+        291.02764892578125
+      ],
+      "crop_scale": 130.69332885742188,
+      "valid_joints_in_frame": 4,
+      "valid_vertices_in_frame": 196,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 6,
+      "dataset_index": 15781,
+      "source": "20200820-subject-03/20200820_143539/840412060917/color_000069.jpg",
+      "output_folder": "samples/sample_006",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        394.4662780761719,
+        34.423423767089844
+      ],
+      "crop_scale": 130.24374389648438,
+      "valid_joints_in_frame": 20,
+      "valid_vertices_in_frame": 770,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 7,
+      "dataset_index": 27006,
+      "source": "20200918-subject-06/20200918_114814/932122060861/color_000043.jpg",
+      "output_folder": "samples/sample_007",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        323.11785888671875,
+        368.6806945800781
+      ],
+      "crop_scale": 145.29400634765625,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 771,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 8,
+      "dataset_index": 11830,
+      "source": "20201002-subject-08/20201002_104648/840412060917/color_000054.jpg",
+      "output_folder": "samples/sample_008",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        394.28399658203125,
+        220.29263305664062
+      ],
+      "crop_scale": 125.0655288696289,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 769,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 9,
+      "dataset_index": 27390,
+      "source": "20200903-subject-04/20200903_113928/932122061900/color_000043.jpg",
+      "output_folder": "samples/sample_009",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        271.0061950683594,
+        292.012939453125
+      ],
+      "crop_scale": 117.50141143798828,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 10,
+      "dataset_index": 24128,
+      "source": "20200908-subject-05/20200908_151724/932122060857/color_000019.jpg",
+      "output_folder": "samples/sample_010",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        59.92475891113281,
+        485.7591552734375
+      ],
+      "crop_scale": 223.49050903320312,
+      "valid_joints_in_frame": 0,
+      "valid_vertices_in_frame": 0,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 11,
+      "dataset_index": 11455,
+      "source": "20200709-subject-01/20200709_141841/932122062010/color_000063.jpg",
+      "output_folder": "samples/sample_011",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        125.55912017822266,
+        225.56594848632812
+      ],
+      "crop_scale": 123.322998046875,
+      "valid_joints_in_frame": 8,
+      "valid_vertices_in_frame": 308,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 12,
+      "dataset_index": 26515,
+      "source": "20200928-subject-07/20200928_144931/839512060362/color_000059.jpg",
+      "output_folder": "samples/sample_012",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        173.5879364013672,
+        298.5561828613281
+      ],
+      "crop_scale": 135.04415893554688,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 758,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 13,
+      "dataset_index": 3509,
+      "source": "20200928-subject-07/20200928_143944/932122062010/color_000056.jpg",
+      "output_folder": "samples/sample_013",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        334.7532958984375,
+        355.4405517578125
+      ],
+      "crop_scale": 179.61647033691406,
+      "valid_joints_in_frame": 20,
+      "valid_vertices_in_frame": 767,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 14,
+      "dataset_index": 16123,
+      "source": "20201015-subject-09/20201015_145212/932122061900/color_000041.jpg",
+      "output_folder": "samples/sample_014",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        350.03802490234375,
+        180.3925018310547
+      ],
+      "crop_scale": 160.92086791992188,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 15,
+      "dataset_index": 3375,
+      "source": "20200709-subject-01/20200709_153148/841412060263/color_000046.jpg",
+      "output_folder": "samples/sample_015",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        259.54248046875,
+        171.6768341064453
+      ],
+      "crop_scale": 99.36587524414062,
+      "valid_joints_in_frame": 12,
+      "valid_vertices_in_frame": 462,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 16,
+      "dataset_index": 9645,
+      "source": "20200928-subject-07/20200928_155913/932122061900/color_000069.jpg",
+      "output_folder": "samples/sample_016",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        277.8096008300781,
+        161.5878143310547
+      ],
+      "crop_scale": 132.19908142089844,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 17,
+      "dataset_index": 3275,
+      "source": "20201002-subject-08/20201002_105343/932122060857/color_000021.jpg",
+      "output_folder": "samples/sample_017",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        456.08251953125,
+        490.61456298828125
+      ],
+      "crop_scale": 236.0399932861328,
+      "valid_joints_in_frame": 20,
+      "valid_vertices_in_frame": 757,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 18,
+      "dataset_index": 27411,
+      "source": "20200918-subject-06/20200918_113510/836212060125/color_000052.jpg",
+      "output_folder": "samples/sample_018",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        367.4938659667969,
+        143.66175842285156
+      ],
+      "crop_scale": 159.03587341308594,
+      "valid_joints_in_frame": 16,
+      "valid_vertices_in_frame": 600,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 19,
+      "dataset_index": 25224,
+      "source": "20200813-subject-02/20200813_154450/932122060861/color_000024.jpg",
+      "output_folder": "samples/sample_019",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        316.2684326171875,
+        324.1405029296875
+      ],
+      "crop_scale": 127.14248657226562,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 20,
+      "dataset_index": 14622,
+      "source": "20200813-subject-02/20200813_151117/839512060362/color_000044.jpg",
+      "output_folder": "samples/sample_020",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        174.63473510742188,
+        254.0770721435547
+      ],
+      "crop_scale": 114.7348861694336,
+      "valid_joints_in_frame": 13,
+      "valid_vertices_in_frame": 500,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 21,
+      "dataset_index": 7050,
+      "source": "20200908-subject-05/20200908_144409/932122060857/color_000047.jpg",
+      "output_folder": "samples/sample_021",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        425.84869384765625,
+        455.02569580078125
+      ],
+      "crop_scale": 199.5841827392578,
+      "valid_joints_in_frame": 4,
+      "valid_vertices_in_frame": 151,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 22,
+      "dataset_index": 14904,
+      "source": "20201015-subject-09/20201015_151146/932122060857/color_000039.jpg",
+      "output_folder": "samples/sample_022",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        474.8146667480469,
+        243.04608154296875
+      ],
+      "crop_scale": 148.64266967773438,
+      "valid_joints_in_frame": 20,
+      "valid_vertices_in_frame": 747,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 23,
+      "dataset_index": 19155,
+      "source": "20201022-subject-10/20201022_114909/836212060125/color_000033.jpg",
+      "output_folder": "samples/sample_023",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        469.96636962890625,
+        307.7428894042969
+      ],
+      "crop_scale": 196.0028839111328,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 24,
+      "dataset_index": 21443,
+      "source": "20201015-subject-09/20201015_142844/932122062010/color_000044.jpg",
+      "output_folder": "samples/sample_024",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        344.76123046875,
+        230.65701293945312
+      ],
+      "crop_scale": 142.64231872558594,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 774,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 25,
+      "dataset_index": 24895,
+      "source": "20200928-subject-07/20200928_154331/836212060125/color_000060.jpg",
+      "output_folder": "samples/sample_025",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        423.31341552734375,
+        329.45184326171875
+      ],
+      "crop_scale": 221.8650360107422,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 26,
+      "dataset_index": 10779,
+      "source": "20200918-subject-06/20200918_114258/841412060263/color_000059.jpg",
+      "output_folder": "samples/sample_026",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        407.0600891113281,
+        109.4703598022461
+      ],
+      "crop_scale": 111.62104797363281,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 27,
+      "dataset_index": 12647,
+      "source": "20200903-subject-04/20200903_112503/932122060857/color_000024.jpg",
+      "output_folder": "samples/sample_027",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        7.781081199645996,
+        375.8207702636719
+      ],
+      "crop_scale": 146.71397399902344,
+      "valid_joints_in_frame": 14,
+      "valid_vertices_in_frame": 439,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 28,
+      "dataset_index": 1813,
+      "source": "20201002-subject-08/20201002_105313/839512060362/color_000039.jpg",
+      "output_folder": "samples/sample_028",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        182.01219177246094,
+        397.8692932128906
+      ],
+      "crop_scale": 217.48031616210938,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 29,
+      "dataset_index": 24105,
+      "source": "20200709-subject-01/20200709_143211/932122060861/color_000068.jpg",
+      "output_folder": "samples/sample_029",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        391.52752685546875,
+        266.33038330078125
+      ],
+      "crop_scale": 156.28778076171875,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 30,
+      "dataset_index": 20899,
+      "source": "20200928-subject-07/20200928_144931/932122060857/color_000035.jpg",
+      "output_folder": "samples/sample_030",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        427.8303527832031,
+        417.1004638671875
+      ],
+      "crop_scale": 134.64443969726562,
+      "valid_joints_in_frame": 3,
+      "valid_vertices_in_frame": 130,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 31,
+      "dataset_index": 6431,
+      "source": "20200813-subject-02/20200813_153911/932122060857/color_000016.jpg",
+      "output_folder": "samples/sample_031",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        405.67071533203125,
+        448.0345764160156
+      ],
+      "crop_scale": 208.34388732910156,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 32,
+      "dataset_index": 20476,
+      "source": "20200928-subject-07/20200928_155616/932122062010/color_000030.jpg",
+      "output_folder": "samples/sample_032",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        276.72064208984375,
+        355.4373779296875
+      ],
+      "crop_scale": 170.8042755126953,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 33,
+      "dataset_index": 28887,
+      "source": "20200820-subject-03/20200820_142253/932122061900/color_000067.jpg",
+      "output_folder": "samples/sample_033",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        226.88983154296875,
+        71.22383880615234
+      ],
+      "crop_scale": 112.6864242553711,
+      "valid_joints_in_frame": 16,
+      "valid_vertices_in_frame": 527,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 34,
+      "dataset_index": 23970,
+      "source": "20200928-subject-07/20200928_154520/840412060917/color_000027.jpg",
+      "output_folder": "samples/sample_034",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        567.2783203125,
+        231.40318298339844
+      ],
+      "crop_scale": 139.24571228027344,
+      "valid_joints_in_frame": 14,
+      "valid_vertices_in_frame": 499,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 35,
+      "dataset_index": 9481,
+      "source": "20200813-subject-02/20200813_154450/839512060362/color_000040.jpg",
+      "output_folder": "samples/sample_035",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        187.01158142089844,
+        288.60858154296875
+      ],
+      "crop_scale": 185.39035034179688,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 36,
+      "dataset_index": 23678,
+      "source": "20200928-subject-07/20200928_155212/932122060857/color_000032.jpg",
+      "output_folder": "samples/sample_036",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        142.69778442382812,
+        477.4988098144531
+      ],
+      "crop_scale": 292.2318420410156,
+      "valid_joints_in_frame": 1,
+      "valid_vertices_in_frame": 5,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 37,
+      "dataset_index": 27831,
+      "source": "20200820-subject-03/20200820_140158/932122062010/color_000041.jpg",
+      "output_folder": "samples/sample_037",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        274.6729736328125,
+        182.49708557128906
+      ],
+      "crop_scale": 144.4041290283203,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 762,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 38,
+      "dataset_index": 6836,
+      "source": "20201015-subject-09/20201015_143636/932122061900/color_000055.jpg",
+      "output_folder": "samples/sample_038",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        217.27455139160156,
+        205.5474090576172
+      ],
+      "crop_scale": 146.1715850830078,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 39,
+      "dataset_index": 12776,
+      "source": "20200918-subject-06/20200918_114747/841412060263/color_000014.jpg",
+      "output_folder": "samples/sample_039",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        339.1106872558594,
+        456.2386474609375
+      ],
+      "crop_scale": 122.65966796875,
+      "valid_joints_in_frame": 10,
+      "valid_vertices_in_frame": 366,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 40,
+      "dataset_index": 23695,
+      "source": "20200903-subject-04/20200903_113335/839512060362/color_000059.jpg",
+      "output_folder": "samples/sample_040",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        57.29318618774414,
+        129.75775146484375
+      ],
+      "crop_scale": 167.83978271484375,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 41,
+      "dataset_index": 9075,
+      "source": "20200918-subject-06/20200918_114814/932122060861/color_000042.jpg",
+      "output_folder": "samples/sample_041",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        322.0812072753906,
+        397.377197265625
+      ],
+      "crop_scale": 170.47962951660156,
+      "valid_joints_in_frame": 17,
+      "valid_vertices_in_frame": 637,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 42,
+      "dataset_index": 27130,
+      "source": "20201022-subject-10/20201022_111942/932122061900/color_000017.jpg",
+      "output_folder": "samples/sample_042",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        446.7894287109375,
+        201.8063507080078
+      ],
+      "crop_scale": 107.11398315429688,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 774,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 43,
+      "dataset_index": 13919,
+      "source": "20201022-subject-10/20201022_114506/839512060362/color_000031.jpg",
+      "output_folder": "samples/sample_043",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        230.45977783203125,
+        349.99615478515625
+      ],
+      "crop_scale": 117.8177719116211,
+      "valid_joints_in_frame": 18,
+      "valid_vertices_in_frame": 636,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 44,
+      "dataset_index": 6811,
+      "source": "20201022-subject-10/20201022_112037/932122060857/color_000059.jpg",
+      "output_folder": "samples/sample_044",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        475.4797668457031,
+        356.5318603515625
+      ],
+      "crop_scale": 230.8590087890625,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 45,
+      "dataset_index": 891,
+      "source": "20200908-subject-05/20200908_151757/932122060857/color_000063.jpg",
+      "output_folder": "samples/sample_045",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        453.132568359375,
+        482.9826354980469
+      ],
+      "crop_scale": 140.7484893798828,
+      "valid_joints_in_frame": 0,
+      "valid_vertices_in_frame": 0,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 46,
+      "dataset_index": 19043,
+      "source": "20200928-subject-07/20200928_145235/932122062010/color_000056.jpg",
+      "output_folder": "samples/sample_046",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        138.48623657226562,
+        214.56048583984375
+      ],
+      "crop_scale": 144.30755615234375,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 47,
+      "dataset_index": 27250,
+      "source": "20201002-subject-08/20201002_110017/932122062010/color_000031.jpg",
+      "output_folder": "samples/sample_047",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        216.41043090820312,
+        322.92718505859375
+      ],
+      "crop_scale": 143.81259155273438,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 48,
+      "dataset_index": 20029,
+      "source": "20201015-subject-09/20201015_150938/840412060917/color_000061.jpg",
+      "output_folder": "samples/sample_048",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        297.9715270996094,
+        68.86815643310547
+      ],
+      "crop_scale": 93.14549255371094,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 764,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 49,
+      "dataset_index": 10481,
+      "source": "20200813-subject-02/20200813_153011/932122062010/color_000037.jpg",
+      "output_folder": "samples/sample_049",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        207.6822967529297,
+        325.8508605957031
+      ],
+      "crop_scale": 180.8885955810547,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    },
+    {
+      "sample_number": 50,
+      "dataset_index": 23154,
+      "source": "20200813-subject-02/20200813_145951/839512060362/color_000023.jpg",
+      "output_folder": "samples/sample_050",
+      "files": [
+        "01_original.jpg",
+        "02_model_input_augmented.jpg",
+        "03_joints_3d_projection.jpg",
+        "04_hand_mesh_projection.jpg"
+      ],
+      "crop_center": [
+        209.4652099609375,
+        302.1612243652344
+      ],
+      "crop_scale": 124.66899108886719,
+      "valid_joints_in_frame": 21,
+      "valid_vertices_in_frame": 778,
+      "rendered_mesh_faces": 1538
+    }
+  ]
+}
