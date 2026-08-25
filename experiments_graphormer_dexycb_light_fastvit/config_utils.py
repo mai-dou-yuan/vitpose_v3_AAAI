@@ -38,8 +38,10 @@ def normalize_config_paths(config, repo_root=None):
     config["data"]["mano_root"] = resolve_path(
         repo_root, config["data"]["mano_root"]
     )
-    config["data"]["visibility_cache_dir"] = resolve_path(
-        repo_root, config["data"].get("visibility_cache_dir")
+    config["data"]["index_cache_dir"] = resolve_path(
+        repo_root,
+        config["data"].get("index_cache_dir")
+        or config["data"].get("visibility_cache_dir"),
     )
     config["model"]["vitpose_config_path"] = resolve_path(
         repo_root, config["model"]["vitpose_config_path"]
@@ -58,6 +60,7 @@ def build_dataset(config, split):
     dataset_kwargs = {
         "data_root": data_cfg["root"],
         "mano_root": data_cfg["mano_root"],
+        "setup": data_cfg.get("setup", "s0"),
         "img_size": data_cfg["image_size"],
         "use_annotation_uv": data_cfg.get("use_annotation_uv", True),
         "crop_padding": data_cfg.get("crop_padding", 1.5),
@@ -66,10 +69,11 @@ def build_dataset(config, split):
         "require_hand_segmentation": data_cfg.get(
             "require_hand_segmentation", True
         ),
+        "require_hand_in_crop": data_cfg.get("require_hand_in_crop", True),
         "visibility_filter_workers": data_cfg.get(
             "visibility_filter_workers", 16
         ),
-        "visibility_cache_dir": data_cfg.get("visibility_cache_dir"),
+        "index_cache_dir": data_cfg.get("index_cache_dir"),
     }
     if split == "train":
         dataset_kwargs["augmentation"] = data_cfg.get("augmentation", {})

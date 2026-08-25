@@ -29,15 +29,18 @@ def main():
     config = normalize_config_paths(
         load_config(THIS_DIR / "configs" / "dexycb_graphormer.yaml")
     )
-    dataset = build_datasets(config)["train"]
-    loader = build_dataloader(
-        dataset,
-        batch_size=1,
-        num_workers=0,
-        shuffle=False,
-        pin_memory=False,
-    )
-    batch = next(iter(loader))
+    datasets = build_datasets(config)
+    loaders = {
+        split: build_dataloader(
+            dataset,
+            batch_size=1,
+            num_workers=0,
+            shuffle=False,
+            pin_memory=False,
+        )
+        for split, dataset in datasets.items()
+    }
+    batch = next(iter(loaders["train"]))
 
     model_cfg = config["model"]
     training_cfg = config["training"]
@@ -101,6 +104,13 @@ def main():
     if not all(gradient_counts.values()):
         raise AssertionError(f"Missing finite gradients: {gradient_counts}")
 
+    model.eval()
+    with torch.no_grad():
+        validation_batch = _move_batch(next(iter(loaders["val"])), device)
+        test_batch = _move_batch(next(iter(loaders["test"])), device)
+        model.validation_step(validation_batch, batch_idx=0)
+        model.test_step(test_batch, batch_idx=0)
+
     print(f"device={device}")
     print(f"sample={batch['dataset_idx'][0]}")
     print(f"image_shape={tuple(batch['img'].shape)}")
@@ -110,6 +120,9 @@ def main():
     print(f"loss={loss.detach().item():.8f}")
     print(f"stage_weights={model.stage_supervision_weights}")
     print(f"finite_gradient_tensors={gradient_counts}")
+    print(f"validation_sample={validation_batch['dataset_idx'][0]}")
+    print(f"test_sample={test_batch['dataset_idx'][0]}")
+    print("validation_test_steps=PASSED")
     print("minimal_training_step=PASSED")
 
 

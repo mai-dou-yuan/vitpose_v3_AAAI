@@ -1,5 +1,7 @@
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import math
 import os
@@ -20,9 +22,80 @@ ROOT_DIR = THIS_DIR.parent
 from experiments_graphormer_dexycb_light_fastvit.mano import MANORightModel
 
 
+# Keep these explicit, matching NVlabs/dex-ycb-toolkit.  In particular, do not
+# discover subjects by walking data_root: it also contains local sampled data.
+DEXYCB_SUBJECTS = (
+    "20200709-subject-01",
+    "20200813-subject-02",
+    "20200820-subject-03",
+    "20200903-subject-04",
+    "20200908-subject-05",
+    "20200918-subject-06",
+    "20200928-subject-07",
+    "20201002-subject-08",
+    "20201015-subject-09",
+    "20201022-subject-10",
+)
+DEXYCB_SERIALS = (
+    "836212060125",
+    "839512060362",
+    "840412060917",
+    "841412060263",
+    "932122060857",
+    "932122060861",
+    "932122061900",
+    "932122062010",
+)
+FORBIDDEN_DATA_PARTS = {
+    "sampled_30k_3p8k_seed42",
+    "splits_30k_3p8k_seed42",
+}
+
+
+def official_dexycb_selection(setup, split):
+    """Return official subject/camera/sequence indices for DexYCB s0-s3."""
+    setup = str(setup).lower()
+    split = DexYCBLightFastViTDataset.SPLIT_ALIASES.get(str(split).lower(), split)
+    if setup not in {"s0", "s1", "s2", "s3"}:
+        raise ValueError(f"Unsupported DexYCB setup: {setup}")
+    if split not in {"train", "val", "test"}:
+        raise ValueError(f"Unsupported DexYCB split: {split}")
+
+    if setup == "s0":
+        subject_indices = (
+            range(10)
+            if split == "train"
+            else (range(2) if split == "val" else range(2, 10))
+        )
+        serial_indices = range(8)
+        sequence_indices = [i for i in range(100) if (i % 5 != 4) == (split == "train")]
+    elif setup == "s1":
+        subject_indices = {"train": (0, 1, 2, 3, 4, 5, 9), "val": (6,), "test": (7, 8)}[split]
+        serial_indices = range(8)
+        sequence_indices = range(100)
+    elif setup == "s2":
+        subject_indices = range(10)
+        serial_indices = {"train": range(6), "val": (6,), "test": (7,)}[split]
+        sequence_indices = range(100)
+    else:
+        subject_indices = range(10)
+        serial_indices = range(8)
+        held_out = {"val": (3, 19), "test": (7, 11, 15)}
+        if split == "train":
+            sequence_indices = [i for i in range(100) if i // 5 not in (3, 7, 11, 15, 19)]
+        else:
+            sequence_indices = [i for i in range(100) if i // 5 in held_out[split]]
+
+    return {
+        "subjects": tuple(DEXYCB_SUBJECTS[i] for i in subject_indices),
+        "serials": tuple(DEXYCB_SERIALS[i] for i in serial_indices),
+        "sequence_indices": tuple(sequence_indices),
+    }
+
+
 class DexYCBLightFastViTDataset(Dataset):
     """
-    DexYCB subset reader with FreiHAND-compatible crops and supervision fields.
+    Official DexYCB setup reader with FreiHAND-compatible crops and supervision.
 
     DexYCB stores 3D joints and MANO pose parameters in metres.  Mesh vertices
     are reconstructed from the official per-subject betas and ``pose_m`` so the
@@ -39,9 +112,10 @@ class DexYCBLightFastViTDataset(Dataset):
 
     def __init__(
         self,
-        data_root="dexycb/sampled_30k_3p8k_seed42",
+        data_root="dexycb",
         mano_root="dexycb",
         split="train",
+        setup="s0",
         img_size=518,
         use_annotation_uv=True,
         crop_padding=1.5,
@@ -49,7 +123,9 @@ class DexYCBLightFastViTDataset(Dataset):
         augmentation=None,
         min_joints_in_frame=12,
         require_hand_segmentation=True,
+        require_hand_in_crop=True,
         visibility_filter_workers=16,
+        index_cache_dir=None,
         visibility_cache_dir=None,
     ):
         super().__init__()
@@ -61,26 +137,32 @@ class DexYCBLightFastViTDataset(Dataset):
         self.data_root = Path(data_root)
         self.mano_root = Path(mano_root)
         self.split = split_key
+        self.setup = str(setup).lower()
         self.img_size = int(img_size)
         self.use_annotation_uv = use_annotation_uv
         self.crop_padding = float(crop_padding)
         self.min_crop_size = float(min_crop_size)
         self.min_joints_in_frame = int(min_joints_in_frame)
         self.require_hand_segmentation = bool(require_hand_segmentation)
+        self.require_hand_in_crop = bool(require_hand_in_crop)
         self.visibility_filter_workers = max(int(visibility_filter_workers), 1)
-        self.visibility_cache_dir = (
-            Path(visibility_cache_dir) if visibility_cache_dir else None
-        )
+        cache_value = index_cache_dir or visibility_cache_dir
+        self.index_cache_dir = Path(cache_value) if cache_value else None
+        # Compatibility for callers that inspect this old attribute.
+        self.visibility_cache_dir = self.index_cache_dir
         if not 0 <= self.min_joints_in_frame <= 21:
             raise ValueError("min_joints_in_frame must be between 0 and 21")
         if not self.data_root.is_dir():
             raise FileNotFoundError(f"DexYCB data root not found: {self.data_root}")
         if not self.mano_root.is_dir():
             raise FileNotFoundError(f"DexYCB MANO metadata root not found: {self.mano_root}")
+        self.selection = official_dexycb_selection(self.setup, self.split)
         self.intrinsics_map = self._load_intrinsics()
         self.mano_model = MANORightModel()
         self._sequence_metadata = {}
-        self.samples = self._filter_samples(self._build_samples())
+        candidates, index_audit, index_signature = self._build_samples()
+        self.samples, filter_audit = self._filter_samples(candidates, index_signature)
+        self.audit = {**index_audit, **filter_audit}
         self.augmentation = dict(augmentation or {})
         self.augmentation_enabled = bool(
             self.split == "train" and self.augmentation.get("enabled", False)
@@ -92,10 +174,13 @@ class DexYCBLightFastViTDataset(Dataset):
         if not intrinsics_dir.is_dir():
             raise FileNotFoundError(f"DexYCB intrinsics not found: {intrinsics_dir}")
         intrinsics = {}
-        for intrinsics_path in sorted(intrinsics_dir.glob("*.yml")):
+        for serial in self.selection["serials"]:
+            intrinsics_path = intrinsics_dir / f"{serial}_640x480.yml"
+            if not intrinsics_path.is_file():
+                raise FileNotFoundError(f"DexYCB intrinsics not found: {intrinsics_path}")
             with intrinsics_path.open("r", encoding="utf-8") as intrinsics_file:
                 color = yaml.load(intrinsics_file, Loader=yaml.FullLoader)["color"]
-            intrinsics[intrinsics_path.name.split("_")[0]] = np.asarray(
+            intrinsics[serial] = np.asarray(
                 [
                     [color["fx"], 0.0, color["ppx"]],
                     [0.0, color["fy"], color["ppy"]],
@@ -107,68 +192,180 @@ class DexYCBLightFastViTDataset(Dataset):
             raise RuntimeError(f"No DexYCB intrinsics found under: {intrinsics_dir}")
         return intrinsics
 
-    def _split_file(self):
-        candidates = (
-            self.data_root / "splits" / f"{self.split}.txt",
-            self.data_root / f"{self.split}.txt",
-        )
-        for split_path in candidates:
-            if split_path.is_file():
-                return split_path
-        raise FileNotFoundError(f"DexYCB {self.split} split file not found: {candidates}")
-
-    def _resolve_sample_path(self, relative_path):
-        candidates = (
-            self.data_root / relative_path,
-            self.data_root / self.split / relative_path,
-        )
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-        raise FileNotFoundError(f"DexYCB sample file not found: {relative_path}")
-
     @staticmethod
-    def _label_relative_path(image_relative_path):
-        return Path(str(image_relative_path).replace("/color_", "/labels_")).with_suffix(".npz")
+    def _atomic_json_dump(path, payload):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = path.with_suffix(path.suffix + ".tmp")
+        with temporary_path.open("w", encoding="utf-8") as output_file:
+            json.dump(payload, output_file, ensure_ascii=False, separators=(",", ":"))
+        os.replace(temporary_path, path)
+
+    def _metadata_signature(self):
+        paths = []
+        for subject in self.selection["subjects"]:
+            subject_dir = self.data_root / subject
+            sequences = sorted(path for path in subject_dir.iterdir() if path.is_dir())
+            if len(sequences) != 100:
+                raise RuntimeError(
+                    f"Expected 100 DexYCB sequences under {subject_dir}, "
+                    f"got {len(sequences)}"
+                )
+            paths.extend(
+                sequences[index] / "meta.yml"
+                for index in self.selection["sequence_indices"]
+            )
+        paths.extend(
+            self.data_root / "calibration" / "intrinsics" / f"{serial}_640x480.yml"
+            for serial in self.selection["serials"]
+        )
+        digest = hashlib.sha256()
+        digest.update(str(self.data_root.resolve()).encode())
+        digest.update(self.setup.encode())
+        digest.update(self.split.encode())
+        for path in paths:
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            stat = path.stat()
+            fingerprint = (
+                f"{path.relative_to(self.data_root)}:{stat.st_size}:"
+                f"{stat.st_mtime_ns}\n"
+            )
+            digest.update(fingerprint.encode())
+        return digest.hexdigest()
+
+    def _cache_path(self, kind):
+        if self.index_cache_dir is None:
+            return None
+        return self.index_cache_dir / f"{kind}_{self.setup}_{self.split}.json"
+
+    def _sample_from_relative(self, relative):
+        path = Path(relative)
+        if FORBIDDEN_DATA_PARTS.intersection(path.parts):
+            raise RuntimeError(f"Forbidden sampled DexYCB path entered index: {relative}")
+        label_relative = Path(str(path).replace("/color_", "/labels_")).with_suffix(".npz")
+        return {
+            "img_relative_path": path.as_posix(),
+            "img_path": self.data_root / path,
+            "ann_path": self.data_root / label_relative,
+            "subject": path.parts[0],
+            "sequence": path.parts[1],
+            "camera_serial": path.parts[2],
+            "frame_id": int(path.stem.rsplit("_", 1)[1]),
+            "mano_side": "right",
+        }
 
     def _build_samples(self):
-        samples = []
-        with self._split_file().open("r", encoding="utf-8") as split_file:
-            for line in split_file:
-                relative = line.strip().replace("\\", "/")
-                if not relative:
-                    continue
-                image_path = self._resolve_sample_path(relative)
-                label_relative = self._label_relative_path(relative)
-                label_path = self._resolve_sample_path(label_relative)
-                parts = Path(relative).parts
-                if len(parts) < 4:
-                    raise ValueError(f"Unexpected DexYCB sample path: {relative}")
-                samples.append(
-                    {
-                        "img_relative_path": relative,
-                        "img_path": image_path,
-                        "ann_path": label_path,
-                        "subject": parts[-4],
-                        "sequence": parts[-3],
-                        "camera_serial": parts[-2],
-                    }
-                )
-        if not samples:
-            raise RuntimeError(f"No samples in DexYCB split: {self._split_file()}")
-        return samples
+        signature = self._metadata_signature()
+        cache_path = self._cache_path("index")
+        if cache_path is not None and cache_path.is_file():
+            with cache_path.open("r", encoding="utf-8") as cache_file:
+                cache = json.load(cache_file)
+            if cache.get("version") == 3 and cache.get("metadata_signature") == signature:
+                samples = [self._sample_from_relative(path) for path in cache["valid_paths"]]
+                return samples, cache["audit"], signature
 
-    @staticmethod
-    def _visibility_from_annotation(label_path, min_joints_in_frame, require_seg):
-        with np.load(label_path) as annotation:
-            joints_2d = np.asarray(
-                annotation["joint_2d"], dtype=np.float32
-            ).reshape(21, 2)
-            segmentation = np.asarray(annotation["seg"])
+        samples = []
+        counts = Counter()
+        side_counts = Counter()
+        for subject in self.selection["subjects"]:
+            subject_dir = self.data_root / subject
+            sequences = sorted(path for path in subject_dir.iterdir() if path.is_dir())
+            for sequence_index in self.selection["sequence_indices"]:
+                sequence_dir = sequences[sequence_index]
+                meta_path = sequence_dir / "meta.yml"
+                try:
+                    with meta_path.open("r", encoding="utf-8") as meta_file:
+                        metadata = yaml.load(meta_file, Loader=yaml.FullLoader)
+                    num_frames = int(metadata["num_frames"])
+                    sides = metadata.get("mano_sides", [])
+                    side = sides[0] if len(sides) == 1 else "invalid"
+                    calibration = metadata["mano_calib"][0]
+                    mano_path = self.mano_root / "calibration" / f"mano_{calibration}" / "mano.yml"
+                    if not mano_path.is_file():
+                        raise FileNotFoundError(mano_path)
+                    with mano_path.open("r", encoding="utf-8") as mano_file:
+                        betas = np.asarray(yaml.load(mano_file, Loader=yaml.FullLoader)["betas"])
+                    if betas.reshape(-1).shape != (10,):
+                        raise ValueError(f"Invalid MANO betas in {mano_path}")
+                except Exception:
+                    counts["invalid_sequence_metadata_or_mano"] += len(self.selection["serials"])
+                    continue
+
+                sequence_candidates = num_frames * len(self.selection["serials"])
+                counts["official_candidates"] += sequence_candidates
+                side_counts[side] += sequence_candidates
+                if side != "right":
+                    counts["non_right_hand"] += sequence_candidates
+                    continue
+                for serial in self.selection["serials"]:
+                    camera_dir = sequence_dir / serial
+                    for frame_id in range(num_frames):
+                        sample_dir = Path(subject) / sequence_dir.name / serial
+                        relative = sample_dir / f"color_{frame_id:06d}.jpg"
+                        label_relative = sample_dir / f"labels_{frame_id:06d}.npz"
+                        image_path = self.data_root / relative
+                        label_path = self.data_root / label_relative
+                        if not image_path.is_file() or image_path.stat().st_size == 0:
+                            counts["missing_rgb"] += 1
+                            continue
+                        if not label_path.is_file() or label_path.stat().st_size == 0:
+                            counts["missing_label"] += 1
+                            continue
+                        samples.append(self._sample_from_relative(relative.as_posix()))
+
+        if not samples:
+            raise RuntimeError(f"No right-hand DexYCB samples for {self.setup}/{self.split}")
+        audit = {
+            "setup": self.setup,
+            "split": self.split,
+            "official_candidates": counts["official_candidates"],
+            "indexed_candidates": len(samples),
+            "side_candidates": dict(side_counts),
+            "index_rejections": {
+                name: count
+                for name, count in counts.items()
+                if name != "official_candidates"
+            },
+        }
+        if cache_path is not None:
+            self._atomic_json_dump(cache_path, {
+                "version": 3,
+                "metadata_signature": signature,
+                "valid_paths": [sample["img_relative_path"] for sample in samples],
+                "audit": audit,
+            })
+        return samples, audit, signature
+
+    def _visibility_from_annotation(self, sample):
+        stats = {
+            "annotation_valid": False,
+            "joints_in_frame": 0,
+            "bbox_intersects": False,
+            "has_hand_segmentation": False,
+            "hand_in_crop": False,
+        }
+        try:
+            with np.load(sample["ann_path"]) as annotation:
+                required = {"joint_3d", "joint_2d", "pose_m", "seg"}
+                if not required.issubset(annotation.files):
+                    return {**stats, "accepted": False}
+                joints_3d = np.asarray(annotation["joint_3d"], dtype=np.float32).reshape(21, 3)
+                joints_2d = np.asarray(annotation["joint_2d"], dtype=np.float32).reshape(21, 2)
+                pose_m = np.asarray(annotation["pose_m"], dtype=np.float32).reshape(-1, 51)
+                segmentation = np.asarray(annotation["seg"])
+            if pose_m.shape[0] < 1 or segmentation.ndim < 2:
+                return {**stats, "accepted": False}
+        except Exception:
+            return {**stats, "accepted": False}
+
         height, width = segmentation.shape[:2]
-        finite = np.isfinite(joints_2d).all(axis=1)
-        not_missing = ~(joints_2d == -1.0).all(axis=1)
-        valid = finite & not_missing
+        valid = (
+            np.isfinite(joints_2d).all(axis=1)
+            & np.isfinite(joints_3d).all(axis=1)
+            & ~(joints_2d == -1.0).all(axis=1)
+            & ~(joints_3d == -1.0).all(axis=1)
+            & (joints_3d[:, 2] > 1e-4)
+        )
         in_frame = (
             valid
             & (joints_2d[:, 0] >= 0.0)
@@ -176,49 +373,66 @@ class DexYCBLightFastViTDataset(Dataset):
             & (joints_2d[:, 1] >= 0.0)
             & (joints_2d[:, 1] < height)
         )
-        valid_points = joints_2d[valid]
-        bbox_intersects = False
-        if len(valid_points):
-            x1, y1 = valid_points.min(axis=0)
-            x2, y2 = valid_points.max(axis=0)
-            bbox_intersects = bool(
-                x2 >= 0.0 and y2 >= 0.0 and x1 < width and y1 < height
-            )
         has_hand_segmentation = bool(np.any(segmentation == 255))
-        accepted = bool(
-            in_frame.sum() >= min_joints_in_frame
-            and bbox_intersects
-            and (has_hand_segmentation or not require_seg)
-        )
-        return {
-            "accepted": accepted,
+        bbox_intersects = False
+        hand_in_crop = False
+        try:
+            projected = self._project_3d_to_pixel(
+                joints_3d, self.intrinsics_map[sample["camera_serial"]]
+            )
+            bbox = self._bbox_from_projected_joints(
+                joints_3d, projected, segmentation.shape, require_image_intersection=True
+            )
+            _, crop_side, crop_x1, crop_y1 = self._crop_params_from_bbox(
+                bbox, segmentation.shape
+            )
+            bbox_intersects = True
+            x1 = max(int(math.floor(crop_x1)), 0)
+            y1 = max(int(math.floor(crop_y1)), 0)
+            x2 = min(int(math.ceil(crop_x1 + crop_side)), width)
+            y2 = min(int(math.ceil(crop_y1 + crop_side)), height)
+            hand_in_crop = bool(x2 > x1 and y2 > y1 and np.any(segmentation[y1:y2, x1:x2] == 255))
+        except (KeyError, ValueError):
+            pass
+
+        stats.update({
+            "annotation_valid": True,
             "joints_in_frame": int(in_frame.sum()),
             "bbox_intersects": bbox_intersects,
             "has_hand_segmentation": has_hand_segmentation,
-        }
-
-    def _visibility_cache_path(self):
-        if self.visibility_cache_dir is None:
-            return None
-        segmentation_tag = "seg1" if self.require_hand_segmentation else "seg0"
-        return self.visibility_cache_dir / (
-            f"{self.split}_min{self.min_joints_in_frame}_{segmentation_tag}.json"
+            "hand_in_crop": hand_in_crop,
+        })
+        stats["accepted"] = bool(
+            stats["joints_in_frame"] >= self.min_joints_in_frame
+            and bbox_intersects
+            and (has_hand_segmentation or not self.require_hand_segmentation)
+            and (hand_in_crop or not self.require_hand_in_crop)
         )
+        return stats
 
-    def _filter_samples(self, samples):
-        cache_path = self._visibility_cache_path()
-        split_path = self._split_file().resolve()
-        split_mtime_ns = split_path.stat().st_mtime_ns
+    def _filter_signature(self, index_signature):
+        payload = {
+            "version": 3,
+            "index_signature": index_signature,
+            "setup": self.setup,
+            "split": self.split,
+            "crop_padding": self.crop_padding,
+            "min_crop_size": self.min_crop_size,
+            "min_joints_in_frame": self.min_joints_in_frame,
+            "require_hand_segmentation": self.require_hand_segmentation,
+            "require_hand_in_crop": self.require_hand_in_crop,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+    def _filter_samples(self, samples, index_signature):
+        cache_path = self._cache_path("filter")
+        filter_signature = self._filter_signature(index_signature)
         if cache_path is not None and cache_path.is_file():
             with cache_path.open("r", encoding="utf-8") as cache_file:
                 cache = json.load(cache_file)
             cache_matches = (
-                cache.get("version") == 1
-                and cache.get("source_split") == str(split_path)
-                and cache.get("source_split_mtime_ns") == split_mtime_ns
-                and cache.get("min_joints_in_frame") == self.min_joints_in_frame
-                and cache.get("require_hand_segmentation")
-                == self.require_hand_segmentation
+                cache.get("version") == 3
+                and cache.get("filter_signature") == filter_signature
             )
             if cache_matches:
                 valid_paths = set(cache["valid_paths"])
@@ -231,25 +445,33 @@ class DexYCBLightFastViTDataset(Dataset):
                     f"DexYCB visibility filter ({self.split}, cached): "
                     f"{len(filtered)}/{len(samples)} samples retained"
                 )
-                return filtered
+                return filtered, cache["audit"]
 
         def inspect(sample):
-            stats = self._visibility_from_annotation(
-                sample["ann_path"],
-                self.min_joints_in_frame,
-                self.require_hand_segmentation,
-            )
+            stats = self._visibility_from_annotation(sample)
             return sample, stats
 
+        inspected = []
         with ThreadPoolExecutor(max_workers=self.visibility_filter_workers) as executor:
-            inspected = list(executor.map(inspect, samples))
+            for progress, result in enumerate(executor.map(inspect, samples), start=1):
+                inspected.append(result)
+                if progress % 10000 == 0 or progress == len(samples):
+                    print(
+                        f"DexYCB filter progress ({self.setup}/{self.split}): "
+                        f"{progress}/{len(samples)}"
+                    )
         filtered = [sample for sample, stats in inspected if stats["accepted"]]
         if not filtered:
             raise RuntimeError(
                 f"DexYCB visibility filtering removed every {self.split} sample"
             )
 
+        # These diagnostic counts intentionally overlap: one rejected frame can
+        # violate several quality criteria at once.
         rejection_counts = {
+            "invalid_annotation": sum(
+                not stats["annotation_valid"] for _, stats in inspected
+            ),
             "too_few_joints": sum(
                 stats["joints_in_frame"] < self.min_joints_in_frame
                 for _, stats in inspected
@@ -260,32 +482,37 @@ class DexYCBLightFastViTDataset(Dataset):
             "empty_hand_segmentation": sum(
                 not stats["has_hand_segmentation"] for _, stats in inspected
             ),
+            "hand_missing_from_crop": sum(
+                not stats["hand_in_crop"] for _, stats in inspected
+            ),
+        }
+        audit = {
+            "filtered_candidates": len(filtered),
+            "filter_rejections": rejection_counts,
+            "subjects": dict(Counter(sample["subject"] for sample in filtered)),
+            "sequences": len({(sample["subject"], sample["sequence"]) for sample in filtered}),
+            "cameras": dict(Counter(sample["camera_serial"] for sample in filtered)),
+            "forbidden_paths": sum(
+                bool(FORBIDDEN_DATA_PARTS.intersection(Path(sample["img_relative_path"]).parts))
+                for sample in filtered
+            ),
         }
         if cache_path is not None:
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache = {
-                "version": 1,
-                "source_split": str(split_path),
-                "source_split_mtime_ns": split_mtime_ns,
-                "min_joints_in_frame": self.min_joints_in_frame,
-                "require_hand_segmentation": self.require_hand_segmentation,
-                "total_samples": len(samples),
-                "retained_samples": len(filtered),
-                "rejection_counts": rejection_counts,
+                "version": 3,
+                "filter_signature": filter_signature,
+                "audit": audit,
                 "valid_paths": [
                     sample["img_relative_path"] for sample in filtered
                 ],
             }
-            temporary_path = cache_path.with_suffix(cache_path.suffix + ".tmp")
-            with temporary_path.open("w", encoding="utf-8") as cache_file:
-                json.dump(cache, cache_file, ensure_ascii=False, indent=2)
-            os.replace(temporary_path, cache_path)
+            self._atomic_json_dump(cache_path, cache)
         print(
             f"DexYCB visibility filter ({self.split}): "
             f"{len(filtered)}/{len(samples)} samples retained; "
             f"rejections={rejection_counts}"
         )
-        return filtered
+        return filtered, audit
 
     def _mano_betas(self, sample):
         sequence_key = (sample["subject"], sample["sequence"])
@@ -895,6 +1122,7 @@ def main():
     common_kwargs = {
         "data_root": str(data_root),
         "mano_root": str(mano_root),
+        "setup": data_cfg.get("setup", "s0"),
         "img_size": data_cfg["image_size"],
         "use_annotation_uv": data_cfg.get("use_annotation_uv", True),
         "crop_padding": data_cfg.get("crop_padding", 1.5),
@@ -903,16 +1131,19 @@ def main():
         "require_hand_segmentation": data_cfg.get(
             "require_hand_segmentation", True
         ),
+        "require_hand_in_crop": data_cfg.get("require_hand_in_crop", True),
         "visibility_filter_workers": data_cfg.get(
             "visibility_filter_workers", 16
         ),
     }
-    visibility_cache_dir = data_cfg.get("visibility_cache_dir")
-    if visibility_cache_dir:
-        visibility_cache_dir = Path(visibility_cache_dir)
-        if not visibility_cache_dir.is_absolute():
-            visibility_cache_dir = (ROOT_DIR / visibility_cache_dir).resolve()
-        common_kwargs["visibility_cache_dir"] = str(visibility_cache_dir)
+    index_cache_dir = data_cfg.get("index_cache_dir") or data_cfg.get(
+        "visibility_cache_dir"
+    )
+    if index_cache_dir:
+        index_cache_dir = Path(index_cache_dir)
+        if not index_cache_dir.is_absolute():
+            index_cache_dir = (ROOT_DIR / index_cache_dir).resolve()
+        common_kwargs["index_cache_dir"] = str(index_cache_dir)
 
     # Seed all random sources used by the augmentation pipeline for reproducible exports.
     random.seed(args.seed)

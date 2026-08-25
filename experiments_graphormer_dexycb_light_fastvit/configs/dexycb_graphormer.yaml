@@ -1,7 +1,10 @@
 data:
-  # Materialized image/label subset and full DexYCB metadata/MANO calibration.
-  root: "dexycb/sampled_30k_3p8k_seed42"
+  # Official DexYCB source tree. Local sampled_* and splits_* folders are never scanned.
+  root: "dexycb"
   mano_root: "dexycb"
+  # NVlabs official setup: s0 (seen), s1 (unseen subject),
+  # s2 (unseen camera), or s3 (unseen grasped object).
+  setup: "s0"
   image_size: 224
   val_split: "val"
   test_split: "test"
@@ -12,8 +15,9 @@ data:
   # use segmentation id 255.
   min_joints_in_frame: 12
   require_hand_segmentation: true
+  require_hand_in_crop: true
   visibility_filter_workers: 16
-  visibility_cache_dir: "experiments_graphormer_dexycb_light_fastvit/cache/visibility"
+  index_cache_dir: "experiments_graphormer_dexycb_light_fastvit/cache/full_dexycb_s0"
   augmentation:
     enabled: true
     center_jitter: 0.07
